@@ -1,10 +1,64 @@
-import { useState, useMemo, useRef, type FormEvent } from 'react';
+import { useState, useMemo, useRef, useEffect, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Plus, Pencil, Trash2, Star, Eye, EyeOff, Search, Check, Loader2 } from 'lucide-react';
+import {
+  Plus,
+  Pencil,
+  Trash2,
+  Star,
+  Eye,
+  EyeOff,
+  Search,
+  Check,
+  Loader2,
+  AlertCircle,
+  RefreshCw,
+} from 'lucide-react';
 import { supabase } from '../../lib/supabase';
 import type { Database, CakeTierRow, CakeModelRow } from '../../lib/database.types';
 import { ImageUploadField } from './ImageUploadField';
 import { AdminDialog } from './AdminDialog';
+
+const SUGGESTION_PAGE_SIZE = 1000;
+
+interface ModelRefRow {
+  tier_id: number;
+  ref_code: string;
+  sort_order: number;
+}
+
+async function fetchUnfilteredTierAndPrefixModels(
+  tierId: number,
+  prefixWithDash: string
+): Promise<ModelRefRow[]> {
+  const sqlEscapedPrefix = prefixWithDash
+    .replace(/\\/g, '\\\\')
+    .replace(/%/g, '\\%')
+    .replace(/_/g, '\\_');
+  const postgrestEscapedPrefix = sqlEscapedPrefix
+    .replace(/\\/g, '\\\\')
+    .replace(/"/g, '\\"');
+  const orFilter = `tier_id.eq.${tierId},ref_code.ilike."${postgrestEscapedPrefix}%"`;
+
+  const rows: ModelRefRow[] = [];
+  let from = 0;
+
+  while (true) {
+    const { data, error } = await supabase
+      .from('cake_models')
+      .select('tier_id, ref_code, sort_order')
+      .or(orFilter)
+      .order('id', { ascending: true })
+      .range(from, from + SUGGESTION_PAGE_SIZE - 1);
+
+    if (error) throw error;
+    const batch = (data || []) as ModelRefRow[];
+    rows.push(...batch);
+    if (batch.length < SUGGESTION_PAGE_SIZE) break;
+    from += SUGGESTION_PAGE_SIZE;
+  }
+
+  return rows;
+}
 
 interface CakeModelsPanelProps {
   tiers: CakeTierRow[];
@@ -15,10 +69,13 @@ interface CakeModelsPanelProps {
   filteredModelsTotalCount: number;
   modelCountsByTier: Record<number, number>;
   loadingModels: boolean;
+  modelsError?: string;
+  retryingModels: boolean;
   hasMoreModels: boolean;
   loadingMoreModels: boolean;
   onSelectTier: (tierId: number | 'all') => void;
   onSearchChange: (search: string) => void;
+  onRetryModels: () => Promise<void>;
   onLoadMoreModels: () => Promise<void>;
   onRefresh: () => Promise<void>;
   onNotify: (type: 'success' | 'error', message: string) => void;
@@ -43,10 +100,13 @@ export function CakeModelsPanel({
   filteredModelsTotalCount,
   modelCountsByTier,
   loadingModels,
+  modelsError,
+  retryingModels,
   hasMoreModels,
   loadingMoreModels,
   onSelectTier,
   onSearchChange,
+  onRetryModels,
   onLoadMoreModels,
   onRefresh,
   onNotify,
@@ -57,8 +117,12 @@ export function CakeModelsPanel({
   const [modalOpen, setModalOpen] = useState(false);
   const [editorSessionId, setEditorSessionId] = useState(0);
   const editorSessionRef = useRef(0);
+  const suggestionReqIdRef = useRef(0);
+  const refCodeEditedRef = useRef(false);
+  const sortOrderEditedRef = useRef(false);
   const [editing, setEditing] = useState<CakeModelRow | null>(null);
   const [saving, setSaving] = useState(false);
+  const [suggestingRef, setSuggestingRef] = useState(false);
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<CakeModelRow | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -73,6 +137,13 @@ export function CakeModelsPanel({
     sort_order: '1',
   });
 
+  useEffect(() => {
+    return () => {
+      editorSessionRef.current += 1;
+      suggestionReqIdRef.current += 1;
+    };
+  }, []);
+
   const tierMap = useMemo(() => {
     const map = new Map<number, CakeTierRow>();
     tiers.forEach((tier) => map.set(tier.id, tier));
@@ -81,40 +152,88 @@ export function CakeModelsPanel({
 
   const remainingModelsCount = Math.max(filteredModelsTotalCount - models.length, 0);
 
-  const suggestNextRef = (tierId: number) => {
+  const loadSuggestedRef = async (tierId: number, sessionId: number) => {
+    const reqId = ++suggestionReqIdRef.current;
     const tier = tierMap.get(tierId);
-    const tierModels = models.filter((m) => m.tier_id === tierId);
     const prefix = tier ? tier.slug.toUpperCase() : 'CAKE';
     const prefixWithDash = `${prefix}-`;
-    const existingRefs = new Set(models.map((m) => m.ref_code.trim().toUpperCase()));
 
-    const maxLoadedNumber = tierModels.reduce((max, model) => {
-      const normalized = model.ref_code.trim().toUpperCase();
-      if (!normalized.startsWith(prefixWithDash)) return max;
-      const suffix = normalized.slice(prefixWithDash.length);
-      if (!/^\d+$/.test(suffix)) return max;
-      const parsed = Number.parseInt(suffix, 10);
-      return Number.isSafeInteger(parsed) && parsed < Number.MAX_SAFE_INTEGER && parsed > max
-        ? parsed
-        : max;
-    }, 0);
+    setSuggestingRef(true);
+    try {
+      const unfilteredRows = await fetchUnfilteredTierAndPrefixModels(tierId, prefixWithDash);
+      if (reqId !== suggestionReqIdRef.current || sessionId !== editorSessionRef.current) {
+        return;
+      }
 
-    let nextNumber = Math.max(maxLoadedNumber, modelCountsByTier[tierId] ?? 0) + 1;
+      const existingRefs = new Set<string>();
+      let maxTierNumber = 0;
+      let maxTierSortOrder = 0;
+      let tierRowCount = 0;
 
-    let refCode = `${prefix}-${String(nextNumber).padStart(2, '0')}`;
-    while (existingRefs.has(refCode)) {
-      nextNumber += 1;
-      refCode = `${prefix}-${String(nextNumber).padStart(2, '0')}`;
+      for (const row of unfilteredRows) {
+        const normalized = row.ref_code.trim().toUpperCase();
+        if (normalized) {
+          existingRefs.add(normalized);
+        }
+
+        if (row.tier_id === tierId) {
+          tierRowCount += 1;
+          if (row.sort_order > maxTierSortOrder) {
+            maxTierSortOrder = row.sort_order;
+          }
+          if (normalized.startsWith(prefixWithDash)) {
+            const suffix = normalized.slice(prefixWithDash.length);
+            if (/^\d+$/.test(suffix)) {
+              const parsed = Number.parseInt(suffix, 10);
+              if (
+                Number.isSafeInteger(parsed) &&
+                parsed < Number.MAX_SAFE_INTEGER &&
+                parsed > maxTierNumber
+              ) {
+                maxTierNumber = parsed;
+              }
+            }
+          }
+        }
+      }
+
+      let nextNumber = maxTierNumber + 1;
+      let refCode = `${prefix}-${String(nextNumber).padStart(2, '0')}`;
+      while (existingRefs.has(refCode)) {
+        nextNumber += 1;
+        refCode = `${prefix}-${String(nextNumber).padStart(2, '0')}`;
+      }
+
+      const nextSortOrder = String(Math.max(maxTierSortOrder, tierRowCount) + 1);
+      setForm((prev) => ({
+        ...prev,
+        ref_code: refCodeEditedRef.current ? prev.ref_code : refCode,
+        sort_order: sortOrderEditedRef.current ? prev.sort_order : nextSortOrder,
+      }));
+    } catch (err) {
+      if (reqId === suggestionReqIdRef.current && sessionId === editorSessionRef.current) {
+        const message =
+          err instanceof Error
+            ? err.message
+            : typeof err === 'object' &&
+                err !== null &&
+                'message' in err &&
+                typeof (err as { message: unknown }).message === 'string'
+              ? (err as { message: string }).message
+              : t('admin.loadError');
+        onNotify('error', message);
+      }
+    } finally {
+      if (reqId === suggestionReqIdRef.current) {
+        setSuggestingRef(false);
+      }
     }
-
-    return {
-      ref_code: refCode,
-      sort_order: String(Math.max(modelCountsByTier[tierId] ?? 0, tierModels.length) + 1),
-    };
   };
 
   const closeModal = () => {
     editorSessionRef.current += 1;
+    suggestionReqIdRef.current += 1;
+    setSuggestingRef(false);
     setUploadingPhoto(false);
     setModalOpen(false);
   };
@@ -122,28 +241,38 @@ export function CakeModelsPanel({
   const openCreate = () => {
     const nextSession = editorSessionRef.current + 1;
     editorSessionRef.current = nextSession;
+    suggestionReqIdRef.current += 1;
+    refCodeEditedRef.current = false;
+    sortOrderEditedRef.current = false;
     setEditorSessionId(nextSession);
     const defaultTierId = selectedTierId !== 'all' ? selectedTierId : tiers[0]?.id;
-    const suggestion = defaultTierId ? suggestNextRef(defaultTierId) : { ref_code: 'CAKE-01', sort_order: '1' };
     setEditing(null);
+    setSuggestingRef(false);
     setUploadingPhoto(false);
     setForm({
       tier_id: defaultTierId ? String(defaultTierId) : '',
-      ref_code: suggestion.ref_code,
+      ref_code: defaultTierId ? '' : 'CAKE-01',
       title: '',
       image_url: '',
       is_featured: false,
       is_active: true,
-      sort_order: suggestion.sort_order,
+      sort_order: '1',
     });
     setModalOpen(true);
+    if (defaultTierId) {
+      void loadSuggestedRef(defaultTierId, nextSession);
+    }
   };
 
   const openEdit = (model: CakeModelRow) => {
     const nextSession = editorSessionRef.current + 1;
     editorSessionRef.current = nextSession;
+    suggestionReqIdRef.current += 1;
+    refCodeEditedRef.current = true;
+    sortOrderEditedRef.current = true;
     setEditorSessionId(nextSession);
     setEditing(model);
+    setSuggestingRef(false);
     setUploadingPhoto(false);
     setForm({
       tier_id: String(model.tier_id),
@@ -267,9 +396,11 @@ export function CakeModelsPanel({
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h2 className="font-playfair text-2xl font-bold text-[#261E18]">{t('admin.models.title')}</h2>
-          <p className="text-xs text-[#7A6D60] mt-0.5">
-            {t('admin.models.subtitle', { count: filteredModelsTotalCount })}
-          </p>
+          {!modelsError && (
+            <p className="text-xs text-[#7A6D60] mt-0.5">
+              {t('admin.models.subtitle', { count: filteredModelsTotalCount })}
+            </p>
+          )}
         </div>
         <button
           type="button"
@@ -331,6 +462,28 @@ export function CakeModelsPanel({
       {loadingModels ? (
         <div className="bg-white rounded-2xl border border-[#E8DDCE] py-14 flex items-center justify-center">
           <Loader2 className="w-6 h-6 animate-spin text-[#B38743]" />
+        </div>
+      ) : modelsError ? (
+        <div
+          role="alert"
+          className="bg-rose-50 rounded-2xl border border-rose-200 px-6 py-10 flex flex-col items-center justify-center text-center gap-3"
+        >
+          <AlertCircle className="w-6 h-6 text-rose-600" aria-hidden="true" />
+          <p className="text-xs text-rose-800 max-w-md break-words">
+            {t('admin.datasetLoadError', {
+              dataset: t('admin.tabs.models'),
+              error: modelsError,
+            })}
+          </p>
+          <button
+            type="button"
+            disabled={retryingModels}
+            onClick={() => void onRetryModels()}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-white border border-rose-200 hover:border-rose-400 disabled:opacity-60 text-xs font-semibold text-rose-800 cursor-pointer"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${retryingModels ? 'animate-spin' : ''}`} aria-hidden="true" />
+            <span>{t('admin.retry')}</span>
+          </button>
         </div>
       ) : (
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6 gap-4">
@@ -412,7 +565,7 @@ export function CakeModelsPanel({
         </div>
       )}
 
-      {!loadingModels && hasMoreModels && (
+      {!loadingModels && !modelsError && hasMoreModels && (
         <div className="text-center pt-2">
           <button
             type="button"
@@ -426,7 +579,7 @@ export function CakeModelsPanel({
         </div>
       )}
 
-      {!loadingModels && models.length === 0 && (
+      {!loadingModels && !modelsError && models.length === 0 && (
         <div className="bg-white rounded-2xl border border-[#E8DDCE] py-14 text-center text-xs text-[#8C7D70]">
           {t('admin.models.empty')}
         </div>
@@ -451,10 +604,12 @@ export function CakeModelsPanel({
                     onChange={(e) => {
                       const nextTierId = e.target.value;
                       if (!editing && nextTierId) {
-                        const s = suggestNextRef(Number(nextTierId));
-                        setForm({ ...form, tier_id: nextTierId, ref_code: s.ref_code, sort_order: s.sort_order });
+                        refCodeEditedRef.current = false;
+                        sortOrderEditedRef.current = false;
+                        setForm((prev) => ({ ...prev, tier_id: nextTierId, ref_code: '' }));
+                        void loadSuggestedRef(Number(nextTierId), editorSessionRef.current);
                       } else {
-                        setForm({ ...form, tier_id: nextTierId });
+                        setForm((prev) => ({ ...prev, tier_id: nextTierId }));
                       }
                     }}
                     className="w-full rounded-xl px-3.5 py-2.5 text-sm border border-[#DDD0C2] focus:outline-none focus:border-[#B38743] bg-white"
@@ -471,14 +626,22 @@ export function CakeModelsPanel({
                   <label className="block text-xs font-semibold text-[#4A3E34] uppercase mb-1">
                     {t('admin.models.refCode')} *
                   </label>
-                  <input
-                    type="text"
-                    required
-                    value={form.ref_code}
-                    onChange={(e) => setForm({ ...form, ref_code: e.target.value })}
-                    placeholder="15K-37"
-                    className="w-full rounded-xl px-3.5 py-2.5 text-sm border border-[#DDD0C2] focus:outline-none focus:border-[#B38743]"
-                  />
+                  <div className="relative">
+                    <input
+                      type="text"
+                      required
+                      value={form.ref_code}
+                      onChange={(e) => {
+                        refCodeEditedRef.current = true;
+                        setForm((prev) => ({ ...prev, ref_code: e.target.value }));
+                      }}
+                      placeholder="15K-37"
+                      className="w-full rounded-xl px-3.5 py-2.5 text-sm border border-[#DDD0C2] focus:outline-none focus:border-[#B38743]"
+                    />
+                    {suggestingRef && !form.ref_code && (
+                      <Loader2 className="w-4 h-4 animate-spin text-[#B38743] absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    )}
+                  </div>
                 </div>
               </div>
 
@@ -502,7 +665,10 @@ export function CakeModelsPanel({
                   <input
                     type="number"
                     value={form.sort_order}
-                    onChange={(e) => setForm({ ...form, sort_order: e.target.value })}
+                    onChange={(e) => {
+                      sortOrderEditedRef.current = true;
+                      setForm((prev) => ({ ...prev, sort_order: e.target.value }));
+                    }}
                     className="w-full rounded-xl px-3.5 py-2.5 text-sm border border-[#DDD0C2] focus:outline-none focus:border-[#B38743]"
                   />
                 </div>
@@ -554,7 +720,7 @@ export function CakeModelsPanel({
                 </button>
                 <button
                   type="submit"
-                  disabled={saving || uploadingPhoto}
+                  disabled={saving || uploadingPhoto || (suggestingRef && !form.ref_code.trim())}
                   className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#261E18] hover:bg-[#3D3228] disabled:opacity-60 text-white text-xs font-medium cursor-pointer"
                 >
                   {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}

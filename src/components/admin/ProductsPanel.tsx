@@ -111,9 +111,26 @@ export function ProductsPanel({ products, onRefresh, onNotify }: ProductsPanelPr
       .replace(/[^a-z0-9]+/g, '-')
       .replace(/^-+|-+$/g, '');
 
-  const buildUniqueSlug = (baseText: string) => {
+  const buildUniqueSlug = async (baseText: string): Promise<string> => {
     const base = slugify(baseText) || `item-${Date.now()}`;
-    const existing = new Set(products.map((p) => p.slug.toLowerCase()));
+    const sqlEscapedBase = base
+      .replace(/\\/g, '\\\\')
+      .replace(/%/g, '\\%')
+      .replace(/_/g, '\\_');
+    const postgrestEscapedBase = sqlEscapedBase
+      .replace(/\\/g, '\\\\')
+      .replace(/"/g, '\\"');
+
+    const { data, error } = await supabase
+      .from('products')
+      .select('slug')
+      .or(`slug.ilike."${postgrestEscapedBase}",slug.ilike."${postgrestEscapedBase}-%"`);
+
+    if (error) throw error;
+
+    const existing = new Set(
+      ((data || []) as Pick<ProductRow, 'slug'>[]).map((p) => p.slug.toLowerCase())
+    );
     if (!existing.has(base)) return base;
     let suffix = 2;
     while (existing.has(`${base}-${suffix}`)) {
@@ -209,7 +226,7 @@ export function ProductsPanel({ products, onRefresh, onNotify }: ProductsPanelPr
         badge_en = editing.badge_en;
       }
 
-      const computedSlug = editing ? editing.slug : buildUniqueSlug(title_fr || titleTrimmed);
+      const computedSlug = editing ? editing.slug : await buildUniqueSlug(title_fr || titleTrimmed);
 
       const payload = {
         slug: computedSlug,
@@ -236,7 +253,21 @@ export function ProductsPanel({ products, onRefresh, onNotify }: ProductsPanelPr
       setModalOpen(false);
       await onRefresh();
     } catch (err) {
-      onNotify('error', err instanceof Error ? err.message : t('admin.products.toastSaveError'));
+      const message =
+        err instanceof Error
+          ? err.message
+          : typeof err === 'object' &&
+              err !== null &&
+              'message' in err &&
+              typeof (err as { message: unknown }).message === 'string'
+            ? (err as { message: string }).message
+            : t('admin.products.toastSaveError');
+      onNotify('error', message);
+      try {
+        await onRefresh();
+      } catch {
+        // Keep the original save error notification; refresh errors are handled by AdminDashboard.
+      }
     } finally {
       setTranslating(false);
       setSaving(false);

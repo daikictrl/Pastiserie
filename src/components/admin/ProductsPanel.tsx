@@ -9,7 +9,11 @@ import { ImageUploadField } from './ImageUploadField';
 interface ProductsPanelProps {
   products: ProductRow[];
   onRefresh: () => Promise<void>;
-  onNotify: (type: 'success' | 'error', message: string) => void;
+  onNotify: (
+    type: 'success' | 'error',
+    message: string,
+    options?: { politeness?: 'polite' | 'assertive' }
+  ) => void;
 }
 
 interface ProductFormState {
@@ -142,7 +146,7 @@ export function ProductsPanel({ products, onRefresh, onNotify }: ProductsPanelPr
   const handleGenerateDescription = async () => {
     const titleTrimmed = form.title.trim();
     if (!titleTrimmed) {
-      onNotify('error', t('admin.common.enterTitleFirst'));
+      onNotify('error', t('admin.common.enterTitleFirst'), { politeness: 'polite' });
       return;
     }
 
@@ -176,7 +180,7 @@ export function ProductsPanel({ products, onRefresh, onNotify }: ProductsPanelPr
   const handleSave = async (e: FormEvent) => {
     e.preventDefault();
     if (!form.image_url.trim()) {
-      onNotify('error', t('admin.products.imageRequired'));
+      onNotify('error', t('admin.products.imageRequired'), { politeness: 'polite' });
       return;
     }
 

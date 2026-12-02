@@ -78,7 +78,11 @@ interface CakeModelsPanelProps {
   onRetryModels: () => Promise<void>;
   onLoadMoreModels: () => Promise<void>;
   onRefresh: () => Promise<void>;
-  onNotify: (type: 'success' | 'error', message: string) => void;
+  onNotify: (
+    type: 'success' | 'error',
+    message: string,
+    options?: { politeness?: 'polite' | 'assertive' }
+  ) => void;
 }
 
 interface ModelFormState {
@@ -150,26 +154,48 @@ export function CakeModelsPanel({
     return map;
   }, [tiers]);
 
-  const duplicatePriceLabels = useMemo(() => {
-    const counts = new Map<string, number>();
+  const tierDisplayLabels = useMemo(() => {
+    const priceCounts = new Map<string, number>();
     for (const tier of tiers) {
       const key = tier.price_formatted.trim().toLowerCase();
-      counts.set(key, (counts.get(key) ?? 0) + 1);
+      priceCounts.set(key, (priceCounts.get(key) ?? 0) + 1);
     }
-    const duplicates = new Set<string>();
-    counts.forEach((count, key) => {
-      if (count > 1) duplicates.add(key);
-    });
-    return duplicates;
-  }, [tiers]);
 
-  const getTierDisplayLabel = (tier: CakeTierRow) => {
-    const key = tier.price_formatted.trim().toLowerCase();
-    if (!duplicatePriceLabels.has(key)) return tier.price_formatted;
-    const rawTitle = (isFr ? tier.title_fr : tier.title_en).trim();
-    const shortTitle = rawTitle.replace(/\s*\([^)]*fcfa[^)]*\)\s*$/i, '').trim();
-    return shortTitle ? `${tier.price_formatted} · ${shortTitle}` : tier.price_formatted;
-  };
+    const baseLabels = new Map<number, string>();
+    const baseLabelCounts = new Map<string, number>();
+
+    for (const tier of tiers) {
+      const priceKey = tier.price_formatted.trim().toLowerCase();
+      let label = tier.price_formatted;
+      if ((priceCounts.get(priceKey) ?? 0) > 1) {
+        const rawTitle = (isFr ? tier.title_fr : tier.title_en).trim();
+        const shortTitle = rawTitle.replace(/\s*\([^)]*fcfa[^)]*\)\s*$/i, '').trim();
+        if (shortTitle) {
+          label = `${tier.price_formatted} · ${shortTitle}`;
+        }
+      }
+      baseLabels.set(tier.id, label);
+      const normLabel = label.trim().toLowerCase();
+      baseLabelCounts.set(normLabel, (baseLabelCounts.get(normLabel) ?? 0) + 1);
+    }
+
+    const resolved = new Map<number, string>();
+    for (const tier of tiers) {
+      const baseLabel = baseLabels.get(tier.id) ?? tier.price_formatted;
+      const normLabel = baseLabel.trim().toLowerCase();
+      resolved.set(
+        tier.id,
+        (baseLabelCounts.get(normLabel) ?? 0) > 1
+          ? `${baseLabel} (${tier.slug})`
+          : baseLabel
+      );
+    }
+
+    return resolved;
+  }, [tiers, isFr]);
+
+  const getTierDisplayLabel = (tier: CakeTierRow) =>
+    tierDisplayLabels.get(tier.id) ?? tier.price_formatted;
 
   const remainingModelsCount = Math.max(filteredModelsTotalCount - models.length, 0);
 
@@ -309,7 +335,7 @@ export function CakeModelsPanel({
     e.preventDefault();
     if (uploadingPhoto) return;
     if (!form.tier_id || !form.image_url.trim()) {
-      onNotify('error', t('admin.models.validationError'));
+      onNotify('error', t('admin.models.validationError'), { politeness: 'polite' });
       return;
     }
 
@@ -542,7 +568,7 @@ export function CakeModelsPanel({
 
               <div className="p-2.5 flex flex-col justify-between flex-grow gap-2">
                 <div>
-                  <div className="text-[11px] font-semibold text-[#B38743] truncate">
+                  <div className="text-[11px] font-semibold text-[#B38743] leading-snug break-words">
                     {tier ? getTierDisplayLabel(tier) : t('admin.models.unassigned')}
                   </div>
                   {model.title && (

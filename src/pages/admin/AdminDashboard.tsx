@@ -110,7 +110,11 @@ export default function AdminDashboard({ adminEmail }: AdminDashboardProps) {
   const [datasetErrors, setDatasetErrors] = useState<Partial<Record<DatasetKey, string>>>({});
   const [retryingDatasets, setRetryingDatasets] = useState<Partial<Record<DatasetKey, boolean>>>({});
 
-  const [toast, setToast] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+  const [toast, setToast] = useState<{
+    type: 'success' | 'error';
+    message: string;
+    politeness: 'polite' | 'assertive';
+  } | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const modelSearchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const loadRequestIdRef = useRef(0);
@@ -137,16 +141,24 @@ export default function AdminDashboard({ adminEmail }: AdminDashboardProps) {
     void i18n.changeLanguage(isFr ? 'en' : 'fr');
   };
 
-  const notify = useCallback((type: 'success' | 'error', message: string) => {
-    if (toastTimerRef.current !== null) {
-      clearTimeout(toastTimerRef.current);
-    }
-    setToast({ type, message });
-    toastTimerRef.current = setTimeout(() => {
-      toastTimerRef.current = null;
-      setToast(null);
-    }, type === 'error' ? 5000 : 3500);
-  }, []);
+  const notify = useCallback(
+    (
+      type: 'success' | 'error',
+      message: string,
+      options?: { politeness?: 'polite' | 'assertive' }
+    ) => {
+      if (toastTimerRef.current !== null) {
+        clearTimeout(toastTimerRef.current);
+      }
+      const politeness = options?.politeness ?? (type === 'error' ? 'assertive' : 'polite');
+      setToast({ type, message, politeness });
+      toastTimerRef.current = setTimeout(() => {
+        toastTimerRef.current = null;
+        setToast(null);
+      }, type === 'error' ? 5000 : 3500);
+    },
+    []
+  );
 
   useEffect(() => {
     return () => {
@@ -1030,25 +1042,38 @@ export default function AdminDashboard({ adminEmail }: AdminDashboardProps) {
       </div>
 
       {/* Toast Feedback */}
-      {toast &&
-        typeof document !== 'undefined' &&
+      {typeof document !== 'undefined' &&
         createPortal(
           <div
             data-admin-toast="true"
-            role={toast.type === 'error' ? 'alert' : 'status'}
-            aria-live={toast.type === 'error' ? 'assertive' : 'polite'}
-            className={`fixed bottom-5 right-5 z-[60] max-w-md flex items-center gap-2.5 px-4 py-3 rounded-2xl shadow-xl border text-xs font-medium font-poppins ${
-              toast.type === 'success'
-                ? 'bg-[#261E18] text-white border-[#3D3228]'
-                : 'bg-rose-600 text-white border-rose-700'
-            }`}
+            className="fixed bottom-5 right-5 z-[60] pointer-events-none flex flex-col items-end gap-2 font-poppins"
           >
-            {toast.type === 'success' ? (
-              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" aria-hidden="true" />
-            ) : (
-              <AlertCircle className="w-4 h-4 text-white shrink-0" aria-hidden="true" />
-            )}
-            <span>{toast.message}</span>
+            <div role="status" aria-live="polite" aria-atomic="true">
+              {toast && toast.politeness === 'polite' && (
+                <div
+                  className={`pointer-events-auto max-w-md flex items-center gap-2.5 px-4 py-3 rounded-2xl shadow-xl border text-xs font-medium ${
+                    toast.type === 'success'
+                      ? 'bg-[#261E18] text-white border-[#3D3228]'
+                      : 'bg-rose-600 text-white border-rose-700'
+                  }`}
+                >
+                  {toast.type === 'success' ? (
+                    <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" aria-hidden="true" />
+                  ) : (
+                    <AlertCircle className="w-4 h-4 text-white shrink-0" aria-hidden="true" />
+                  )}
+                  <span>{toast.message}</span>
+                </div>
+              )}
+            </div>
+            <div role="alert" aria-live="assertive" aria-atomic="true">
+              {toast && toast.politeness === 'assertive' && (
+                <div className="pointer-events-auto max-w-md flex items-center gap-2.5 px-4 py-3 rounded-2xl shadow-xl border text-xs font-medium bg-rose-600 text-white border-rose-700">
+                  <AlertCircle className="w-4 h-4 text-white shrink-0" aria-hidden="true" />
+                  <span>{toast.message}</span>
+                </div>
+              )}
+            </div>
           </div>,
           document.body
         )}

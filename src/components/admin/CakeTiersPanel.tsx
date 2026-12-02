@@ -47,7 +47,8 @@ function slugifyTier(text: string): string {
 async function buildUniqueTierSlug(baseText: string, price: number): Promise<string> {
   const priceFallback =
     price >= 1000 ? `${Math.round(price / 1000)}k` : `tier-${price || Date.now()}`;
-  const base = slugifyTier(baseText) || priceFallback;
+  const rawBase = slugifyTier(baseText) || priceFallback;
+  const base = rawBase === 'all' ? 'tier-all' : rawBase;
   const sqlEscapedBase = base
     .replace(/\\/g, '\\\\')
     .replace(/%/g, '\\%')
@@ -78,7 +79,11 @@ interface CakeTiersPanelProps {
   tiers: CakeTierRow[];
   modelCounts: Record<number, number>;
   onRefresh: () => Promise<void>;
-  onNotify: (type: 'success' | 'error', message: string) => void;
+  onNotify: (
+    type: 'success' | 'error',
+    message: string,
+    options?: { politeness?: 'polite' | 'assertive' }
+  ) => void;
 }
 
 interface TierFormState {
@@ -186,7 +191,7 @@ export function CakeTiersPanel({
   const handleGenerateDescription = async () => {
     const titleTrimmed = form.title.trim();
     if (!titleTrimmed) {
-      onNotify('error', t('admin.common.enterTitleFirst'));
+      onNotify('error', t('admin.common.enterTitleFirst'), { politeness: 'polite' });
       return;
     }
 

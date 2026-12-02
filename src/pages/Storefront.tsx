@@ -1252,7 +1252,7 @@ export default function Storefront() {
                   </span>
                 </div>
                 <h3 className="font-playfair text-xl sm:text-2xl font-bold text-[#261E18]">
-                  {t('modalGalleryTitle', { tier: activeModalTier.priceFormatted })}
+                  {t('modalGalleryTitle', { tier: getTierFilterLabel(activeModalTier) })}
                 </h3>
               </div>
 

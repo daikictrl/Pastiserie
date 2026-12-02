@@ -43,6 +43,31 @@ const FOCUSABLE_SELECTOR =
 const MODELS_PAGE_SIZE = 24;
 const QUOTES_PAGE_SIZE = 20;
 
+function buildFilteredModelsQuery(tierId: number | 'all', search: string, withCount: boolean) {
+  let query = supabase
+    .from('cake_models')
+    .select('*', withCount ? { count: 'exact' } : undefined);
+  if (tierId !== 'all') {
+    query = query.eq('tier_id', tierId);
+  }
+  const q = search.trim();
+  if (q) {
+    const escaped = q
+      .replace(/\\/g, '\\\\')
+      .replace(/%/g, '\\%')
+      .replace(/_/g, '\\_')
+      .replace(/"/g, '\\"');
+    const pattern = `"%${escaped}%"`;
+    query = query.or(
+      `ref_code.ilike.${pattern},title.ilike.${pattern},image_url.ilike.${pattern}`
+    );
+  }
+  return query
+    .order('is_featured', { ascending: false })
+    .order('sort_order', { ascending: true })
+    .order('id', { ascending: true });
+}
+
 interface AdminDashboardProps {
   adminEmail: string;
 }
@@ -59,7 +84,11 @@ export default function AdminDashboard({ adminEmail }: AdminDashboardProps) {
   const [tiers, setTiers] = useState<CakeTierRow[]>([]);
   const [models, setModels] = useState<CakeModelRow[]>([]);
   const [modelsTotalCount, setModelsTotalCount] = useState(0);
+  const [filteredModelsTotalCount, setFilteredModelsTotalCount] = useState(0);
   const [modelCountsByTier, setModelCountsByTier] = useState<Record<number, number>>({});
+  const [modelTierFilter, setModelTierFilter] = useState<number | 'all'>('all');
+  const [modelSearch, setModelSearch] = useState('');
+  const [loadingModelsFilter, setLoadingModelsFilter] = useState(false);
   const [modelsHasMore, setModelsHasMore] = useState(false);
   const [loadingMoreModels, setLoadingMoreModels] = useState(false);
   const [products, setProducts] = useState<ProductRow[]>([]);
@@ -74,6 +103,7 @@ export default function AdminDashboard({ adminEmail }: AdminDashboardProps) {
 
   const [toast, setToast] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const modelSearchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const loadRequestIdRef = useRef(0);
   const datasetRequestIdsRef = useRef<Record<DatasetKey, number>>({
     tiers: 0,
@@ -83,6 +113,9 @@ export default function AdminDashboard({ adminEmail }: AdminDashboardProps) {
     quotes: 0,
   });
   const tiersRef = useRef<CakeTierRow[]>([]);
+  const modelTierFilterRef = useRef<number | 'all'>('all');
+  const modelSearchRef = useRef('');
+  const modelFilterReqIdRef = useRef(0);
   const modelsOffsetRef = useRef(0);
   const quotesOffsetRef = useRef(0);
   const loadingMoreModelsRef = useRef(false);
@@ -116,6 +149,10 @@ export default function AdminDashboard({ adminEmail }: AdminDashboardProps) {
       if (toastTimerRef.current !== null) {
         clearTimeout(toastTimerRef.current);
       }
+      if (modelSearchTimerRef.current !== null) {
+        clearTimeout(modelSearchTimerRef.current);
+      }
+      modelFilterReqIdRef.current += 1;
     };
   }, []);
 
@@ -192,14 +229,10 @@ export default function AdminDashboard({ adminEmail }: AdminDashboardProps) {
         if (dataset === 'models') {
           loadingMoreModelsRef.current = false;
           setLoadingMoreModels(false);
+          const activeTier = modelTierFilterRef.current;
+          const activeSearch = modelSearchRef.current;
           const [modelsRes, modelsCountRes] = await Promise.all([
-            supabase
-              .from('cake_models')
-              .select('*')
-              .order('is_featured', { ascending: false })
-              .order('sort_order', { ascending: true })
-              .order('id', { ascending: true })
-              .range(0, MODELS_PAGE_SIZE - 1),
+            buildFilteredModelsQuery(activeTier, activeSearch, true).range(0, MODELS_PAGE_SIZE - 1),
             supabase.from('cake_models').select('id', { count: 'exact', head: true }),
           ]);
 
@@ -209,10 +242,12 @@ export default function AdminDashboard({ adminEmail }: AdminDashboardProps) {
 
           const loadedModels = (modelsRes.data || []) as CakeModelRow[];
           const totalModels = modelsCountRes.count ?? loadedModels.length;
+          const filteredTotal = modelsRes.count ?? loadedModels.length;
           modelsOffsetRef.current = loadedModels.length;
           setModels(loadedModels);
           setModelsTotalCount(totalModels);
-          setModelsHasMore(loadedModels.length === MODELS_PAGE_SIZE && loadedModels.length < totalModels);
+          setFilteredModelsTotalCount(filteredTotal);
+          setModelsHasMore(loadedModels.length === MODELS_PAGE_SIZE && loadedModels.length < filteredTotal);
           setDatasetError(null);
           if (tiersRef.current.length > 0) {
             await refreshTierModelCounts(tiersRef.current, requestId);
@@ -318,6 +353,46 @@ export default function AdminDashboard({ adminEmail }: AdminDashboardProps) {
     [loadDataset]
   );
 
+  const handleModelTierFilterChange = useCallback(
+    (nextTierId: number | 'all') => {
+      if (modelSearchTimerRef.current !== null) {
+        clearTimeout(modelSearchTimerRef.current);
+        modelSearchTimerRef.current = null;
+      }
+      const filterReqId = ++modelFilterReqIdRef.current;
+      modelTierFilterRef.current = nextTierId;
+      setModelTierFilter(nextTierId);
+      setLoadingModelsFilter(true);
+      void loadDataset('models').finally(() => {
+        if (filterReqId === modelFilterReqIdRef.current) {
+          setLoadingModelsFilter(false);
+        }
+      });
+    },
+    [loadDataset]
+  );
+
+  const handleModelSearchChange = useCallback(
+    (nextSearch: string) => {
+      modelSearchRef.current = nextSearch;
+      setModelSearch(nextSearch);
+      if (modelSearchTimerRef.current !== null) {
+        clearTimeout(modelSearchTimerRef.current);
+      }
+      const filterReqId = ++modelFilterReqIdRef.current;
+      setLoadingModelsFilter(true);
+      modelSearchTimerRef.current = setTimeout(() => {
+        modelSearchTimerRef.current = null;
+        void loadDataset('models').finally(() => {
+          if (filterReqId === modelFilterReqIdRef.current) {
+            setLoadingModelsFilter(false);
+          }
+        });
+      }, 250);
+    },
+    [loadDataset]
+  );
+
   const loadMoreModels = useCallback(async () => {
     if (loadingMoreModelsRef.current || !modelsHasMore) return;
     const requestId = datasetRequestIdsRef.current.models;
@@ -326,13 +401,11 @@ export default function AdminDashboard({ adminEmail }: AdminDashboardProps) {
     try {
       const from = modelsOffsetRef.current;
       const to = from + MODELS_PAGE_SIZE - 1;
-      const { data, error } = await supabase
-        .from('cake_models')
-        .select('*')
-        .order('is_featured', { ascending: false })
-        .order('sort_order', { ascending: true })
-        .order('id', { ascending: true })
-        .range(from, to);
+      const { data, error } = await buildFilteredModelsQuery(
+        modelTierFilterRef.current,
+        modelSearchRef.current,
+        false
+      ).range(from, to);
 
       if (requestId !== datasetRequestIdsRef.current.models) return;
       if (error) throw error;
@@ -343,7 +416,9 @@ export default function AdminDashboard({ adminEmail }: AdminDashboardProps) {
         const seen = new Set(prev.map((m) => m.id));
         return [...prev, ...nextRows.filter((m) => !seen.has(m.id))];
       });
-      setModelsHasMore(nextRows.length === MODELS_PAGE_SIZE && modelsOffsetRef.current < modelsTotalCount);
+      setModelsHasMore(
+        nextRows.length === MODELS_PAGE_SIZE && modelsOffsetRef.current < filteredModelsTotalCount
+      );
     } catch (err) {
       if (requestId === datasetRequestIdsRef.current.models) {
         notify('error', err instanceof Error ? err.message : t('admin.loadError'));
@@ -354,7 +429,7 @@ export default function AdminDashboard({ adminEmail }: AdminDashboardProps) {
         setLoadingMoreModels(false);
       }
     }
-  }, [modelsHasMore, modelsTotalCount, notify, t]);
+  }, [filteredModelsTotalCount, modelsHasMore, notify, t]);
 
   const loadMoreQuotes = useCallback(async () => {
     if (loadingMoreQuotesRef.current || !quotesHasMore) return;
@@ -850,10 +925,16 @@ export default function AdminDashboard({ adminEmail }: AdminDashboardProps) {
                 <CakeModelsPanel
                   tiers={tiers}
                   models={models}
+                  selectedTierId={modelTierFilter}
+                  search={modelSearch}
                   totalModelsCount={modelsTotalCount}
+                  filteredModelsTotalCount={filteredModelsTotalCount}
                   modelCountsByTier={modelCountsByTier}
+                  loadingModels={loadingModelsFilter}
                   hasMoreModels={modelsHasMore}
                   loadingMoreModels={loadingMoreModels}
+                  onSelectTier={handleModelTierFilterChange}
+                  onSearchChange={handleModelSearchChange}
                   onLoadMoreModels={loadMoreModels}
                   onRefresh={() => loadAll()}
                   onNotify={notify}

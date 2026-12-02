@@ -43,6 +43,11 @@ const FOCUSABLE_SELECTOR =
 const MODELS_PAGE_SIZE = 24;
 const QUOTES_PAGE_SIZE = 20;
 
+interface ModelsQueryKey {
+  tierId: number | 'all';
+  search: string;
+}
+
 function buildFilteredModelsQuery(tierId: number | 'all', search: string, withCount: boolean) {
   let query = supabase
     .from('cake_models')
@@ -52,10 +57,12 @@ function buildFilteredModelsQuery(tierId: number | 'all', search: string, withCo
   }
   const q = search.trim();
   if (q) {
-    const escaped = q
+    const sqlEscaped = q
       .replace(/\\/g, '\\\\')
       .replace(/%/g, '\\%')
-      .replace(/_/g, '\\_')
+      .replace(/_/g, '\\_');
+    const escaped = sqlEscaped
+      .replace(/\\/g, '\\\\')
       .replace(/"/g, '\\"');
     const pattern = `"%${escaped}%"`;
     query = query.or(
@@ -88,6 +95,7 @@ export default function AdminDashboard({ adminEmail }: AdminDashboardProps) {
   const [modelCountsByTier, setModelCountsByTier] = useState<Record<number, number>>({});
   const [modelTierFilter, setModelTierFilter] = useState<number | 'all'>('all');
   const [modelSearch, setModelSearch] = useState('');
+  const [loadedModelsQuery, setLoadedModelsQuery] = useState<ModelsQueryKey | null>(null);
   const [loadingModelsFilter, setLoadingModelsFilter] = useState(false);
   const [modelsHasMore, setModelsHasMore] = useState(false);
   const [loadingMoreModels, setLoadingMoreModels] = useState(false);
@@ -115,7 +123,6 @@ export default function AdminDashboard({ adminEmail }: AdminDashboardProps) {
   const tiersRef = useRef<CakeTierRow[]>([]);
   const modelTierFilterRef = useRef<number | 'all'>('all');
   const modelSearchRef = useRef('');
-  const modelFilterReqIdRef = useRef(0);
   const modelsOffsetRef = useRef(0);
   const quotesOffsetRef = useRef(0);
   const loadingMoreModelsRef = useRef(false);
@@ -152,7 +159,6 @@ export default function AdminDashboard({ adminEmail }: AdminDashboardProps) {
       if (modelSearchTimerRef.current !== null) {
         clearTimeout(modelSearchTimerRef.current);
       }
-      modelFilterReqIdRef.current += 1;
     };
   }, []);
 
@@ -193,8 +199,28 @@ export default function AdminDashboard({ adminEmail }: AdminDashboardProps) {
   }, []);
 
   const loadDataset = useCallback(
-    async (dataset: DatasetKey): Promise<boolean> => {
-      const requestId = ++datasetRequestIdsRef.current[dataset];
+    async (
+      dataset: DatasetKey,
+      options?: { expectedRequestId?: number; showModelsLoading?: boolean }
+    ): Promise<boolean> => {
+      if (dataset === 'models' && modelSearchTimerRef.current !== null) {
+        clearTimeout(modelSearchTimerRef.current);
+        modelSearchTimerRef.current = null;
+      }
+
+      const requestId =
+        options?.expectedRequestId !== undefined
+          ? options.expectedRequestId
+          : ++datasetRequestIdsRef.current[dataset];
+
+      if (requestId !== datasetRequestIdsRef.current[dataset]) {
+        return true;
+      }
+
+      if (dataset === 'models' && options?.showModelsLoading) {
+        setLoadingModelsFilter(true);
+      }
+
       const setDatasetError = (message: string | null) => {
         setDatasetErrors((prev) => {
           if (message === null) {
@@ -245,6 +271,7 @@ export default function AdminDashboard({ adminEmail }: AdminDashboardProps) {
           const filteredTotal = modelsRes.count ?? loadedModels.length;
           modelsOffsetRef.current = loadedModels.length;
           setModels(loadedModels);
+          setLoadedModelsQuery({ tierId: activeTier, search: activeSearch.trim() });
           setModelsTotalCount(totalModels);
           setFilteredModelsTotalCount(filteredTotal);
           setModelsHasMore(loadedModels.length === MODELS_PAGE_SIZE && loadedModels.length < filteredTotal);
@@ -316,10 +343,25 @@ export default function AdminDashboard({ adminEmail }: AdminDashboardProps) {
         return true;
       } catch (err) {
         if (requestId === datasetRequestIdsRef.current[dataset]) {
-          const message = err instanceof Error ? err.message : t('admin.loadError');
+          const message =
+            err instanceof Error
+              ? err.message
+              : typeof err === 'object' &&
+                  err !== null &&
+                  'message' in err &&
+                  typeof (err as { message: unknown }).message === 'string'
+                ? (err as { message: string }).message
+                : t('admin.loadError');
           setDatasetError(message);
         }
         return false;
+      } finally {
+        if (requestId === datasetRequestIdsRef.current[dataset]) {
+          setRetryingDatasets((prev) => (prev[dataset] ? { ...prev, [dataset]: false } : prev));
+          if (dataset === 'models') {
+            setLoadingModelsFilter(false);
+          }
+        }
       }
     },
     [refreshTierModelCounts, t]
@@ -327,11 +369,19 @@ export default function AdminDashboard({ adminEmail }: AdminDashboardProps) {
 
   const retryDataset = useCallback(
     async (dataset: DatasetKey) => {
+      const requestId = ++datasetRequestIdsRef.current[dataset];
       setRetryingDatasets((prev) => ({ ...prev, [dataset]: true }));
       try {
-        await loadDataset(dataset);
+        await loadDataset(
+          dataset,
+          dataset === 'models'
+            ? { expectedRequestId: requestId, showModelsLoading: true }
+            : { expectedRequestId: requestId }
+        );
       } finally {
-        setRetryingDatasets((prev) => ({ ...prev, [dataset]: false }));
+        if (requestId === datasetRequestIdsRef.current[dataset]) {
+          setRetryingDatasets((prev) => (prev[dataset] ? { ...prev, [dataset]: false } : prev));
+        }
       }
     },
     [loadDataset]
@@ -359,15 +409,9 @@ export default function AdminDashboard({ adminEmail }: AdminDashboardProps) {
         clearTimeout(modelSearchTimerRef.current);
         modelSearchTimerRef.current = null;
       }
-      const filterReqId = ++modelFilterReqIdRef.current;
       modelTierFilterRef.current = nextTierId;
       setModelTierFilter(nextTierId);
-      setLoadingModelsFilter(true);
-      void loadDataset('models').finally(() => {
-        if (filterReqId === modelFilterReqIdRef.current) {
-          setLoadingModelsFilter(false);
-        }
-      });
+      void loadDataset('models', { showModelsLoading: true });
     },
     [loadDataset]
   );
@@ -379,15 +423,13 @@ export default function AdminDashboard({ adminEmail }: AdminDashboardProps) {
       if (modelSearchTimerRef.current !== null) {
         clearTimeout(modelSearchTimerRef.current);
       }
-      const filterReqId = ++modelFilterReqIdRef.current;
+      const requestId = ++datasetRequestIdsRef.current.models;
+      loadingMoreModelsRef.current = false;
+      setLoadingMoreModels(false);
       setLoadingModelsFilter(true);
       modelSearchTimerRef.current = setTimeout(() => {
         modelSearchTimerRef.current = null;
-        void loadDataset('models').finally(() => {
-          if (filterReqId === modelFilterReqIdRef.current) {
-            setLoadingModelsFilter(false);
-          }
-        });
+        void loadDataset('models', { expectedRequestId: requestId });
       }, 250);
     },
     [loadDataset]
@@ -632,10 +674,20 @@ export default function AdminDashboard({ adminEmail }: AdminDashboardProps) {
     </div>
   );
 
+  const modelsMatchCurrentFilter =
+    loadedModelsQuery !== null &&
+    loadedModelsQuery.tierId === modelTierFilter &&
+    loadedModelsQuery.search === modelSearch.trim();
+  const modelsPanelError = !modelsMatchCurrentFilter ? datasetErrors.models : undefined;
+
   const visibleFailedDatasets = DATASET_KEYS.filter((key) => {
     if (!datasetErrors[key]) return false;
     if (activeTab === 'overview') return true;
-    if (activeTab === 'models' && key === 'tiers') return true;
+    if (activeTab === 'models') {
+      if (key === 'tiers') return true;
+      if (key === 'models') return !modelsPanelError;
+      return false;
+    }
     return activeTab === key;
   });
 
@@ -924,17 +976,20 @@ export default function AdminDashboard({ adminEmail }: AdminDashboardProps) {
               {activeTab === 'models' && (
                 <CakeModelsPanel
                   tiers={tiers}
-                  models={models}
+                  models={modelsMatchCurrentFilter ? models : []}
                   selectedTierId={modelTierFilter}
                   search={modelSearch}
                   totalModelsCount={modelsTotalCount}
-                  filteredModelsTotalCount={filteredModelsTotalCount}
+                  filteredModelsTotalCount={modelsMatchCurrentFilter ? filteredModelsTotalCount : 0}
                   modelCountsByTier={modelCountsByTier}
                   loadingModels={loadingModelsFilter}
-                  hasMoreModels={modelsHasMore}
+                  modelsError={modelsPanelError}
+                  retryingModels={Boolean(retryingDatasets.models)}
+                  hasMoreModels={modelsMatchCurrentFilter && modelsHasMore}
                   loadingMoreModels={loadingMoreModels}
                   onSelectTier={handleModelTierFilterChange}
                   onSearchChange={handleModelSearchChange}
+                  onRetryModels={() => retryDataset('models')}
                   onLoadMoreModels={loadMoreModels}
                   onRefresh={() => loadAll()}
                   onNotify={notify}

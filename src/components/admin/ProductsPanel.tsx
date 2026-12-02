@@ -71,14 +71,14 @@ export function ProductsPanel({ products, onRefresh, onNotify }: ProductsPanelPr
   }, [products, categoryFilter, search]);
 
   const openCreate = () => {
-    const defaultCat = categoryFilter === 'savory_catering' ? 'savory_catering' : 'sweet_pastry';
+    if (categoryFilter === 'all') return;
     setEditing(null);
     setShowOtherLang(false);
     setOtherLangEdited(false);
     setForm({
       ...emptyProduct,
-      category: defaultCat,
-      sort_order: String(products.filter((p) => p.category === defaultCat).length + 1),
+      category: categoryFilter,
+      sort_order: String(products.filter((p) => p.category === categoryFilter).length + 1),
     });
     setModalOpen(true);
   };
@@ -111,9 +111,26 @@ export function ProductsPanel({ products, onRefresh, onNotify }: ProductsPanelPr
       .replace(/[^a-z0-9]+/g, '-')
       .replace(/^-+|-+$/g, '');
 
-  const buildUniqueSlug = (baseText: string) => {
+  const buildUniqueSlug = async (baseText: string): Promise<string> => {
     const base = slugify(baseText) || `item-${Date.now()}`;
-    const existing = new Set(products.map((p) => p.slug.toLowerCase()));
+    const sqlEscapedBase = base
+      .replace(/\\/g, '\\\\')
+      .replace(/%/g, '\\%')
+      .replace(/_/g, '\\_');
+    const postgrestEscapedBase = sqlEscapedBase
+      .replace(/\\/g, '\\\\')
+      .replace(/"/g, '\\"');
+
+    const { data, error } = await supabase
+      .from('products')
+      .select('slug')
+      .or(`slug.ilike."${postgrestEscapedBase}",slug.ilike."${postgrestEscapedBase}-%"`);
+
+    if (error) throw error;
+
+    const existing = new Set(
+      ((data || []) as Pick<ProductRow, 'slug'>[]).map((p) => p.slug.toLowerCase())
+    );
     if (!existing.has(base)) return base;
     let suffix = 2;
     while (existing.has(`${base}-${suffix}`)) {
@@ -209,7 +226,7 @@ export function ProductsPanel({ products, onRefresh, onNotify }: ProductsPanelPr
         badge_en = editing.badge_en;
       }
 
-      const computedSlug = editing ? editing.slug : buildUniqueSlug(title_fr || titleTrimmed);
+      const computedSlug = editing ? editing.slug : await buildUniqueSlug(title_fr || titleTrimmed);
 
       const payload = {
         slug: computedSlug,
@@ -236,7 +253,21 @@ export function ProductsPanel({ products, onRefresh, onNotify }: ProductsPanelPr
       setModalOpen(false);
       await onRefresh();
     } catch (err) {
-      onNotify('error', err instanceof Error ? err.message : t('admin.products.toastSaveError'));
+      const message =
+        err instanceof Error
+          ? err.message
+          : typeof err === 'object' &&
+              err !== null &&
+              'message' in err &&
+              typeof (err as { message: unknown }).message === 'string'
+            ? (err as { message: string }).message
+            : t('admin.products.toastSaveError');
+      onNotify('error', message);
+      try {
+        await onRefresh();
+      } catch {
+        // Keep the original save error notification; refresh errors are handled by AdminDashboard.
+      }
     } finally {
       setTranslating(false);
       setSaving(false);
@@ -279,14 +310,16 @@ export function ProductsPanel({ products, onRefresh, onNotify }: ProductsPanelPr
           <h2 className="font-playfair text-2xl font-bold text-[#261E18]">{t('admin.products.title')}</h2>
           <p className="text-xs text-[#7A6D60] mt-0.5">{t('admin.products.subtitle')}</p>
         </div>
-        <button
-          type="button"
-          onClick={openCreate}
-          className="inline-flex items-center gap-2 bg-[#261E18] hover:bg-[#3D3228] text-white text-xs font-medium px-4 py-2.5 rounded-xl shadow-xs transition-colors cursor-pointer self-start sm:self-auto"
-        >
-          <Plus className="w-4 h-4 text-[#E8C688]" />
-          <span>{t('admin.products.addButton')}</span>
-        </button>
+        {categoryFilter !== 'all' && (
+          <button
+            type="button"
+            onClick={openCreate}
+            className="inline-flex items-center gap-2 bg-[#261E18] hover:bg-[#3D3228] text-white text-xs font-medium px-4 py-2.5 rounded-xl shadow-xs transition-colors cursor-pointer self-start sm:self-auto"
+          >
+            <Plus className="w-4 h-4 text-[#E8C688]" />
+            <span>{t('admin.products.addButton')}</span>
+          </button>
+        )}
       </div>
 
       {/* Filters */}

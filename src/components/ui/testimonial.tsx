@@ -56,22 +56,29 @@ export const AnimatedTestimonials = ({
   autoplay?: boolean;
 }) => {
   const [active, setActive] = useState(0);
+  const safeActive = testimonials.length > 0 ? active % testimonials.length : 0;
 
   const handleNext = useCallback(() => {
+    if (testimonials.length === 0) return;
     setActive((prev) => (prev + 1) % testimonials.length);
   }, [testimonials.length]);
 
   const handlePrev = () => {
+    if (testimonials.length === 0) return;
     setActive((prev) => (prev - 1 + testimonials.length) % testimonials.length);
   };
 
   useEffect(() => {
-    if (!autoplay) return;
+    if (!autoplay || testimonials.length <= 1) return;
     const interval = setInterval(handleNext, 5500);
     return () => clearInterval(interval);
-  }, [autoplay, handleNext]);
+  }, [autoplay, handleNext, testimonials.length]);
 
-  const isActive = (index: number) => index === active;
+  if (testimonials.length === 0) {
+    return null;
+  }
+
+  const isActive = (index: number) => index === safeActive;
 
   // Stable slight rotations for the 3D card deck
   const rotations = [-5, 6, -4, 5, -3];
@@ -112,7 +119,7 @@ export const AnimatedTestimonials = ({
                     opacity: isActive(index) ? 1 : 0.55,
                     scale: isActive(index) ? 1 : 0.92,
                     y: isActive(index) ? 0 : 12,
-                    zIndex: isActive(index) ? testimonials.length : testimonials.length - Math.abs(index - active),
+                    zIndex: isActive(index) ? testimonials.length : testimonials.length - Math.abs(index - safeActive),
                     rotate: isActive(index) ? '0deg' : getRotation(index),
                   }}
                   exit={{ opacity: 0, scale: 0.9, y: -30 }}
@@ -144,7 +151,7 @@ export const AnimatedTestimonials = ({
         <div className="sm:col-span-7">
           <AnimatePresence mode="wait">
             <motion.div
-              key={active}
+              key={safeActive}
               initial={{ opacity: 0, y: 15 }}
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -15 }}
@@ -152,14 +159,14 @@ export const AnimatedTestimonials = ({
               className="space-y-3"
             >
               <p className="text-xs sm:text-sm text-[#4A3E34] font-light leading-relaxed italic line-clamp-4">
-                "{testimonials[active].quote}"
+                "{testimonials[safeActive].quote}"
               </p>
               <div>
                 <h4 className="font-playfair text-base sm:text-lg font-bold text-[#261E18]">
-                  {testimonials[active].name}
+                  {testimonials[safeActive].name}
                 </h4>
                 <p className="text-[11px] text-[#B38743] font-medium">
-                  {testimonials[active].designation}
+                  {testimonials[safeActive].designation}
                 </p>
               </div>
             </motion.div>
@@ -194,7 +201,7 @@ export const AnimatedTestimonials = ({
               key={i}
               onClick={() => setActive(i)}
               className={`h-1.5 rounded-full transition-all duration-300 ${
-                active === i ? 'w-5 bg-[#B38743]' : 'w-1.5 bg-[#DFCBB5] hover:bg-[#B38743]/60'
+                safeActive === i ? 'w-5 bg-[#B38743]' : 'w-1.5 bg-[#DFCBB5] hover:bg-[#B38743]/60'
               }`}
               aria-label={`Aller au témoignage ${i + 1}`}
             />

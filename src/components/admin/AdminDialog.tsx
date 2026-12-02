@@ -47,7 +47,12 @@ export function AdminDialog({
 
     const inertElements: HTMLElement[] = [];
     for (const child of Array.from<Element>(document.body.children)) {
-      if (child !== portalEl && child instanceof HTMLElement && !child.inert) {
+      if (
+        child !== portalEl &&
+        child instanceof HTMLElement &&
+        !child.inert &&
+        !child.hasAttribute('data-admin-toast')
+      ) {
         child.inert = true;
         inertElements.push(child);
       }

@@ -150,6 +150,27 @@ export function CakeModelsPanel({
     return map;
   }, [tiers]);
 
+  const duplicatePriceLabels = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const tier of tiers) {
+      const key = tier.price_formatted.trim().toLowerCase();
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    const duplicates = new Set<string>();
+    counts.forEach((count, key) => {
+      if (count > 1) duplicates.add(key);
+    });
+    return duplicates;
+  }, [tiers]);
+
+  const getTierDisplayLabel = (tier: CakeTierRow) => {
+    const key = tier.price_formatted.trim().toLowerCase();
+    if (!duplicatePriceLabels.has(key)) return tier.price_formatted;
+    const rawTitle = (isFr ? tier.title_fr : tier.title_en).trim();
+    const shortTitle = rawTitle.replace(/\s*\([^)]*fcfa[^)]*\)\s*$/i, '').trim();
+    return shortTitle ? `${tier.price_formatted} · ${shortTitle}` : tier.price_formatted;
+  };
+
   const remainingModelsCount = Math.max(filteredModelsTotalCount - models.length, 0);
 
   const loadSuggestedRef = async (tierId: number, sessionId: number) => {
@@ -439,7 +460,7 @@ export function CakeModelsPanel({
                     : 'bg-[#FAF7F2] text-[#6B5E52] hover:text-[#261E18]'
                 }`}
               >
-                {tier.price_formatted} ({count})
+                {getTierDisplayLabel(tier)} ({count})
               </button>
             );
           })}
@@ -522,7 +543,7 @@ export function CakeModelsPanel({
               <div className="p-2.5 flex flex-col justify-between flex-grow gap-2">
                 <div>
                   <div className="text-[11px] font-semibold text-[#B38743] truncate">
-                    {tier?.price_formatted || t('admin.models.unassigned')}
+                    {tier ? getTierDisplayLabel(tier) : t('admin.models.unassigned')}
                   </div>
                   {model.title && (
                     <div className="text-[11px] text-[#4A3E34] truncate">{model.title}</div>

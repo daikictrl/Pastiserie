@@ -81,6 +81,27 @@ export default function Storefront() {
   const getTierTitle = (tier: StorefrontCakeTier) => (isFr ? tier.titleFr : tier.titleEn);
   const getTierDesc = (tier: StorefrontCakeTier) => (isFr ? tier.descriptionFr : tier.descriptionEn);
 
+  const duplicateTierPriceLabels = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const tier of tiers) {
+      const key = tier.priceFormatted.trim().toLowerCase();
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    const duplicates = new Set<string>();
+    counts.forEach((count, key) => {
+      if (count > 1) duplicates.add(key);
+    });
+    return duplicates;
+  }, [tiers]);
+
+  const getTierFilterLabel = (tier: StorefrontCakeTier) => {
+    const key = tier.priceFormatted.trim().toLowerCase();
+    if (!duplicateTierPriceLabels.has(key)) return tier.priceFormatted;
+    const rawTitle = (isFr ? tier.titleFr : tier.titleEn).trim();
+    const shortTitle = rawTitle.replace(/\s*\([^)]*fcfa[^)]*\)\s*$/i, '').trim();
+    return shortTitle ? `${tier.priceFormatted} · ${shortTitle}` : tier.priceFormatted;
+  };
+
   const getProductTitle = (item: StorefrontProduct) => (isFr ? item.titleFr : item.titleEn);
   const getProductDesc = (item: StorefrontProduct) => (isFr ? item.descriptionFr : item.descriptionEn);
   const getProductBadge = (item: StorefrontProduct) => (isFr ? item.badgeFr : item.badgeEn);
@@ -610,7 +631,7 @@ export default function Storefront() {
                     : 'bg-white text-[#6B5E52] border border-[#E0D5C7] hover:border-[#B38743] hover:text-[#B38743]'
                 }`}
               >
-                <span>{tier.priceFormatted}</span>
+                <span>{getTierFilterLabel(tier)}</span>
                 <span
                   className={`text-[10px] px-1.5 py-0.5 rounded-full ${
                     selectedTierFilter === tier.slug ? 'bg-white/20 text-white' : 'bg-[#F2ECE3] text-[#7A6D60]'

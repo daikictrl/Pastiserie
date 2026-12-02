@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
@@ -144,7 +145,7 @@ export default function AdminDashboard({ adminEmail }: AdminDashboardProps) {
     toastTimerRef.current = setTimeout(() => {
       toastTimerRef.current = null;
       setToast(null);
-    }, 3500);
+    }, type === 'error' ? 5000 : 3500);
   }, []);
 
   useEffect(() => {
@@ -1029,22 +1030,28 @@ export default function AdminDashboard({ adminEmail }: AdminDashboardProps) {
       </div>
 
       {/* Toast Feedback */}
-      {toast && (
-        <div
-          className={`fixed bottom-5 right-5 z-50 flex items-center gap-2.5 px-4 py-3 rounded-2xl shadow-xl border text-xs font-medium ${
-            toast.type === 'success'
-              ? 'bg-[#261E18] text-white border-[#3D3228]'
-              : 'bg-rose-600 text-white border-rose-700'
-          }`}
-        >
-          {toast.type === 'success' ? (
-            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-          ) : (
-            <AlertCircle className="w-4 h-4 text-white shrink-0" />
-          )}
-          <span>{toast.message}</span>
-        </div>
-      )}
+      {toast &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            data-admin-toast="true"
+            role={toast.type === 'error' ? 'alert' : 'status'}
+            aria-live={toast.type === 'error' ? 'assertive' : 'polite'}
+            className={`fixed bottom-5 right-5 z-[60] max-w-md flex items-center gap-2.5 px-4 py-3 rounded-2xl shadow-xl border text-xs font-medium font-poppins ${
+              toast.type === 'success'
+                ? 'bg-[#261E18] text-white border-[#3D3228]'
+                : 'bg-rose-600 text-white border-rose-700'
+            }`}
+          >
+            {toast.type === 'success' ? (
+              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" aria-hidden="true" />
+            ) : (
+              <AlertCircle className="w-4 h-4 text-white shrink-0" aria-hidden="true" />
+            )}
+            <span>{toast.message}</span>
+          </div>,
+          document.body
+        )}
     </div>
   );
 }

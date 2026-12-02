@@ -71,14 +71,14 @@ export function ProductsPanel({ products, onRefresh, onNotify }: ProductsPanelPr
   }, [products, categoryFilter, search]);
 
   const openCreate = () => {
-    const defaultCat = categoryFilter === 'savory_catering' ? 'savory_catering' : 'sweet_pastry';
+    if (categoryFilter === 'all') return;
     setEditing(null);
     setShowOtherLang(false);
     setOtherLangEdited(false);
     setForm({
       ...emptyProduct,
-      category: defaultCat,
-      sort_order: String(products.filter((p) => p.category === defaultCat).length + 1),
+      category: categoryFilter,
+      sort_order: String(products.filter((p) => p.category === categoryFilter).length + 1),
     });
     setModalOpen(true);
   };
@@ -310,14 +310,16 @@ export function ProductsPanel({ products, onRefresh, onNotify }: ProductsPanelPr
           <h2 className="font-playfair text-2xl font-bold text-[#261E18]">{t('admin.products.title')}</h2>
           <p className="text-xs text-[#7A6D60] mt-0.5">{t('admin.products.subtitle')}</p>
         </div>
-        <button
-          type="button"
-          onClick={openCreate}
-          className="inline-flex items-center gap-2 bg-[#261E18] hover:bg-[#3D3228] text-white text-xs font-medium px-4 py-2.5 rounded-xl shadow-xs transition-colors cursor-pointer self-start sm:self-auto"
-        >
-          <Plus className="w-4 h-4 text-[#E8C688]" />
-          <span>{t('admin.products.addButton')}</span>
-        </button>
+        {categoryFilter !== 'all' && (
+          <button
+            type="button"
+            onClick={openCreate}
+            className="inline-flex items-center gap-2 bg-[#261E18] hover:bg-[#3D3228] text-white text-xs font-medium px-4 py-2.5 rounded-xl shadow-xs transition-colors cursor-pointer self-start sm:self-auto"
+          >
+            <Plus className="w-4 h-4 text-[#E8C688]" />
+            <span>{t('admin.products.addButton')}</span>
+          </button>
+        )}
       </div>
 
       {/* Filters */}

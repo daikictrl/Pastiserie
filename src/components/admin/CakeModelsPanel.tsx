@@ -239,19 +239,19 @@ export function CakeModelsPanel({
   };
 
   const openCreate = () => {
+    if (selectedTierId === 'all' || !tierMap.has(selectedTierId)) return;
     const nextSession = editorSessionRef.current + 1;
     editorSessionRef.current = nextSession;
     suggestionReqIdRef.current += 1;
     refCodeEditedRef.current = false;
     sortOrderEditedRef.current = false;
     setEditorSessionId(nextSession);
-    const defaultTierId = selectedTierId !== 'all' ? selectedTierId : tiers[0]?.id;
     setEditing(null);
     setSuggestingRef(false);
     setUploadingPhoto(false);
     setForm({
-      tier_id: defaultTierId ? String(defaultTierId) : '',
-      ref_code: defaultTierId ? '' : 'CAKE-01',
+      tier_id: String(selectedTierId),
+      ref_code: '',
       title: '',
       image_url: '',
       is_featured: false,
@@ -259,9 +259,7 @@ export function CakeModelsPanel({
       sort_order: '1',
     });
     setModalOpen(true);
-    if (defaultTierId) {
-      void loadSuggestedRef(defaultTierId, nextSession);
-    }
+    void loadSuggestedRef(selectedTierId, nextSession);
   };
 
   const openEdit = (model: CakeModelRow) => {
@@ -402,15 +400,16 @@ export function CakeModelsPanel({
             </p>
           )}
         </div>
-        <button
-          type="button"
-          onClick={openCreate}
-          disabled={tiers.length === 0}
-          className="inline-flex items-center gap-2 bg-[#261E18] hover:bg-[#3D3228] disabled:opacity-50 text-white text-xs font-medium px-4 py-2.5 rounded-xl shadow-xs transition-colors cursor-pointer self-start sm:self-auto"
-        >
-          <Plus className="w-4 h-4 text-[#E8C688]" />
-          <span>{t('admin.models.addButton')}</span>
-        </button>
+        {selectedTierId !== 'all' && tierMap.has(selectedTierId) && (
+          <button
+            type="button"
+            onClick={openCreate}
+            className="inline-flex items-center gap-2 bg-[#261E18] hover:bg-[#3D3228] text-white text-xs font-medium px-4 py-2.5 rounded-xl shadow-xs transition-colors cursor-pointer self-start sm:self-auto"
+          >
+            <Plus className="w-4 h-4 text-[#E8C688]" />
+            <span>{t('admin.models.addButton')}</span>
+          </button>
+        )}
       </div>
 
       {/* Filters & Search */}

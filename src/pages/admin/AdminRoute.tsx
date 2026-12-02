@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import type { Session } from '@supabase/supabase-js';
@@ -15,12 +15,15 @@ export default function AdminRoute() {
   const [authLoading, setAuthLoading] = useState(true);
   const [isAdmin, setIsAdmin] = useState<boolean>(false);
   const [checkingRole, setCheckingRole] = useState(false);
+  const verifyRequestIdRef = useRef(0);
 
   const toggleLanguage = () => {
     void i18n.changeLanguage(isFr ? 'en' : 'fr');
   };
 
   const verifyAdmin = useCallback(async (activeSession: Session | null) => {
+    const requestId = ++verifyRequestIdRef.current;
+
     if (!activeSession?.user) {
       setIsAdmin(false);
       setCheckingRole(false);
@@ -35,6 +38,8 @@ export default function AdminRoute() {
         .eq('user_id', activeSession.user.id)
         .maybeSingle();
 
+      if (requestId !== verifyRequestIdRef.current) return;
+
       if (error) {
         console.error('Failed to verify admin membership:', error);
         setIsAdmin(false);
@@ -42,7 +47,9 @@ export default function AdminRoute() {
         setIsAdmin(Boolean(data));
       }
     } finally {
-      setCheckingRole(false);
+      if (requestId === verifyRequestIdRef.current) {
+        setCheckingRole(false);
+      }
     }
   }, []);
 
@@ -67,6 +74,7 @@ export default function AdminRoute() {
 
     return () => {
       mounted = false;
+      verifyRequestIdRef.current += 1;
       subscription.unsubscribe();
     };
   }, [verifyAdmin]);

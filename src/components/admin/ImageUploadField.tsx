@@ -1,4 +1,4 @@
-import { useRef, useState, type ChangeEvent } from 'react';
+import { useEffect, useRef, useState, type ChangeEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Upload, Link as LinkIcon, Loader2, X } from 'lucide-react';
 import { uploadMediaImage } from '../../lib/supabase';
@@ -8,6 +8,7 @@ interface ImageUploadFieldProps {
   value: string;
   folder: string;
   onChange: (url: string) => void;
+  onUploadingChange?: (uploading: boolean) => void;
   required?: boolean;
 }
 
@@ -16,12 +17,24 @@ export function ImageUploadField({
   value,
   folder,
   onChange,
+  onUploadingChange,
   required = false,
 }: ImageUploadFieldProps) {
   const { t } = useTranslation();
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const mountedRef = useRef(true);
+  const onUploadingChangeRef = useRef(onUploadingChange);
+  onUploadingChangeRef.current = onUploadingChange;
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      onUploadingChangeRef.current?.(false);
+    };
+  }, []);
 
   const handleFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -34,15 +47,21 @@ export function ImageUploadField({
 
     setError(null);
     setUploading(true);
+    onUploadingChange?.(true);
     try {
       const publicUrl = await uploadMediaImage(file, folder);
+      if (!mountedRef.current) return;
       onChange(publicUrl);
     } catch (err) {
+      if (!mountedRef.current) return;
       const msg = err instanceof Error ? err.message : t('admin.common.uploadFailed');
       setError(msg);
     } finally {
-      setUploading(false);
-      if (inputRef.current) inputRef.current.value = '';
+      if (mountedRef.current) {
+        setUploading(false);
+        onUploadingChange?.(false);
+        if (inputRef.current) inputRef.current.value = '';
+      }
     }
   };
 

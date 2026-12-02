@@ -463,7 +463,14 @@ Deno.serve(async (req: Request) => {
     }
 
     const body = (await req.json()) as TranslateRequest;
-    const action = body.action || 'translate';
+    const rawAction = (body as { action?: unknown }).action;
+    const action = rawAction === undefined ? 'translate' : rawAction;
+    if (action !== 'translate' && action !== 'generate_description') {
+      return new Response(JSON.stringify({ error: 'Invalid action' }), {
+        status: 400,
+        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      });
+    }
     const { entityType, sourceLang = 'fr', context, fields } = body;
 
     if (!entityType || !['cake_tier', 'product', 'testimonial'].includes(entityType)) {

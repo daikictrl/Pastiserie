@@ -101,12 +101,16 @@ export default function AdminLogin({ onSuccess }: AdminLoginProps) {
 
           <form onSubmit={handleSubmit} className="space-y-4">
             <div>
-              <label className="block text-xs font-semibold text-[#4A3E34] uppercase tracking-wider mb-1.5">
+              <label
+                htmlFor="admin-login-email"
+                className="block text-xs font-semibold text-[#4A3E34] uppercase tracking-wider mb-1.5"
+              >
                 {t('admin.emailLabel')}
               </label>
               <div className="relative">
                 <Mail className="w-4 h-4 text-[#9C8B7A] absolute left-3.5 top-1/2 -translate-y-1/2" />
                 <input
+                  id="admin-login-email"
                   type="email"
                   required
                   autoComplete="email"
@@ -119,12 +123,16 @@ export default function AdminLogin({ onSuccess }: AdminLoginProps) {
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-[#4A3E34] uppercase tracking-wider mb-1.5">
+              <label
+                htmlFor="admin-login-password"
+                className="block text-xs font-semibold text-[#4A3E34] uppercase tracking-wider mb-1.5"
+              >
                 {t('admin.passwordLabel')}
               </label>
               <div className="relative">
                 <Lock className="w-4 h-4 text-[#9C8B7A] absolute left-3.5 top-1/2 -translate-y-1/2" />
                 <input
+                  id="admin-login-password"
                   type={showPassword ? 'text' : 'password'}
                   required
                   autoComplete="current-password"

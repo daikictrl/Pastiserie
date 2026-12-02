@@ -1,9 +1,10 @@
 import { useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Plus, Pencil, Trash2, Check, X, Loader2, Sparkles, ChevronDown } from 'lucide-react';
+import { Plus, Pencil, Trash2, Check, Loader2, Sparkles, ChevronDown } from 'lucide-react';
 import { supabase } from '../../lib/supabase';
 import { translateCakeTier, generateDescription } from '../../lib/translate';
 import type { CakeTierRow } from '../../lib/database.types';
+import { AdminDialog } from './AdminDialog';
 
 interface CakeTiersPanelProps {
   tiers: CakeTierRow[];
@@ -48,6 +49,7 @@ export function CakeTiersPanel({
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<CakeTierRow | null>(null);
   const [form, setForm] = useState<TierFormState>(emptyForm);
+  const [fieldErrors, setFieldErrors] = useState<{ slug?: string; title?: string }>({});
   const [showOtherLang, setShowOtherLang] = useState(false);
   const [otherLangEdited, setOtherLangEdited] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -58,6 +60,7 @@ export function CakeTiersPanel({
 
   const openCreate = () => {
     setEditing(null);
+    setFieldErrors({});
     setShowOtherLang(false);
     setOtherLangEdited(false);
     setForm({
@@ -69,6 +72,7 @@ export function CakeTiersPanel({
 
   const openEdit = (tier: CakeTierRow) => {
     setEditing(tier);
+    setFieldErrors({});
     setShowOtherLang(false);
     setOtherLangEdited(false);
     setForm({
@@ -120,9 +124,24 @@ export function CakeTiersPanel({
 
   const handleSave = async (e: FormEvent) => {
     e.preventDefault();
+    const normalizedSlug = form.slug.trim().toLowerCase().replace(/[^a-z0-9-_]/g, '-');
+    const titleTrimmed = form.title.trim();
+
+    const nextErrors: { slug?: string; title?: string } = {};
+    if (!normalizedSlug) {
+      nextErrors.slug = t('admin.tiers.slugRequired');
+    }
+    if (!titleTrimmed) {
+      nextErrors.title = t('admin.tiers.titleRequired');
+    }
+    if (nextErrors.slug || nextErrors.title) {
+      setFieldErrors(nextErrors);
+      return;
+    }
+
+    setFieldErrors({});
     setSaving(true);
     try {
-      const titleTrimmed = form.title.trim();
       const descTrimmed = form.description.trim();
 
       let title_fr = isFr ? titleTrimmed : form.otherTitle.trim();
@@ -158,7 +177,7 @@ export function CakeTiersPanel({
       }
 
       const payload = {
-        slug: form.slug.trim().toLowerCase().replace(/[^a-z0-9-_]/g, '-'),
+        slug: normalizedSlug,
         price: Number(form.price) || 0,
         price_formatted: form.price_formatted.trim(),
         title_fr: title_fr || titleTrimmed,
@@ -320,23 +339,13 @@ export function CakeTiersPanel({
       </div>
 
       {/* Create/Edit Modal (Single-Language + Auto-Translate) */}
-      {modalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
-          <div className="bg-white rounded-3xl border border-[#E8DDCE] shadow-2xl w-full max-w-xl my-auto overflow-hidden">
-            <div className="px-6 py-4 bg-[#FAF7F2] border-b border-[#EFE7DE] flex items-center justify-between">
-              <h3 className="font-playfair text-xl font-bold text-[#261E18]">
-                {editing ? t('admin.tiers.editModal') : t('admin.tiers.newModal')}
-              </h3>
-              <button
-                type="button"
-                onClick={() => setModalOpen(false)}
-                className="p-1.5 rounded-full hover:bg-[#EAE0D3] text-[#4A3E34]"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <form onSubmit={handleSave} className="p-6 space-y-4 max-h-[82vh] overflow-y-auto">
+      <AdminDialog
+        open={modalOpen}
+        onClose={() => setModalOpen(false)}
+        title={editing ? t('admin.tiers.editModal') : t('admin.tiers.newModal')}
+        closeDisabled={saving}
+      >
+        <form onSubmit={handleSave} className="p-6 space-y-4 max-h-[82vh] overflow-y-auto">
               <div className="rounded-2xl bg-[#FAF7F2] border border-[#E8DDCE] px-3.5 py-2.5 flex items-start gap-2.5 text-xs text-[#6B5E52]">
                 <Sparkles className="w-4 h-4 text-[#B38743] shrink-0 mt-0.5" />
                 <span>{t('admin.common.aiAutoTranslateHint')}</span>
@@ -351,10 +360,23 @@ export function CakeTiersPanel({
                     type="text"
                     required
                     value={form.slug}
-                    onChange={(e) => setForm({ ...form, slug: e.target.value })}
+                    onChange={(e) => {
+                      setForm({ ...form, slug: e.target.value });
+                      if (fieldErrors.slug) setFieldErrors((prev) => ({ ...prev, slug: undefined }));
+                    }}
                     placeholder="30k"
-                    className="w-full rounded-xl px-3.5 py-2.5 text-sm border border-[#DDD0C2] focus:outline-none focus:border-[#B38743]"
+                    aria-invalid={Boolean(fieldErrors.slug)}
+                    className={`w-full rounded-xl px-3.5 py-2.5 text-sm border focus:outline-none ${
+                      fieldErrors.slug
+                        ? 'border-rose-500 focus:border-rose-500'
+                        : 'border-[#DDD0C2] focus:border-[#B38743]'
+                    }`}
                   />
+                  {fieldErrors.slug && (
+                    <p role="alert" className="text-xs text-rose-600 mt-1">
+                      {fieldErrors.slug}
+                    </p>
+                  )}
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-[#4A3E34] uppercase mb-1">
@@ -392,10 +414,23 @@ export function CakeTiersPanel({
                   type="text"
                   required
                   value={form.title}
-                  onChange={(e) => setForm({ ...form, title: e.target.value })}
+                  onChange={(e) => {
+                    setForm({ ...form, title: e.target.value });
+                    if (fieldErrors.title) setFieldErrors((prev) => ({ ...prev, title: undefined }));
+                  }}
                   placeholder={isFr ? 'ex. Gamme Royale (30 000 FCFA)' : 'e.g. Royal Tier (30 000 FCFA)'}
-                  className="w-full rounded-xl px-3.5 py-2.5 text-sm border border-[#DDD0C2] focus:outline-none focus:border-[#B38743]"
+                  aria-invalid={Boolean(fieldErrors.title)}
+                  className={`w-full rounded-xl px-3.5 py-2.5 text-sm border focus:outline-none ${
+                    fieldErrors.title
+                      ? 'border-rose-500 focus:border-rose-500'
+                      : 'border-[#DDD0C2] focus:border-[#B38743]'
+                  }`}
                 />
+                {fieldErrors.title && (
+                  <p role="alert" className="text-xs text-rose-600 mt-1">
+                    {fieldErrors.title}
+                  </p>
+                )}
               </div>
 
               <div>
@@ -530,15 +565,20 @@ export function CakeTiersPanel({
                 </button>
               </div>
             </form>
-          </div>
-        </div>
-      )}
+      </AdminDialog>
 
       {/* Delete Confirmation */}
-      {deleteTarget && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl border border-[#E8DDCE] shadow-2xl max-w-md w-full p-6 space-y-4">
-            <h3 className="font-playfair text-xl font-bold text-[#261E18]">{t('admin.tiers.deleteTitle')}</h3>
+      <AdminDialog
+        open={Boolean(deleteTarget)}
+        onClose={() => setDeleteTarget(null)}
+        title={t('admin.tiers.deleteTitle')}
+        role="alertdialog"
+        maxWidthClass="max-w-md"
+        showHeader={false}
+        closeDisabled={deleting}
+      >
+        {deleteTarget && (
+          <>
             <p className="text-xs text-[#6B5E52] leading-relaxed">
               {t('admin.tiers.deleteWarn', {
                 name: isFr ? deleteTarget.title_fr : deleteTarget.title_en,
@@ -548,6 +588,7 @@ export function CakeTiersPanel({
             <div className="flex justify-end gap-2.5 pt-2">
               <button
                 type="button"
+                disabled={deleting}
                 onClick={() => setDeleteTarget(null)}
                 className="px-4 py-2 rounded-xl border border-[#DDD0C2] text-xs font-medium text-[#4A3E34] cursor-pointer"
               >
@@ -563,9 +604,9 @@ export function CakeTiersPanel({
                 <span>{t('admin.tiers.deleteBtn')}</span>
               </button>
             </div>
-          </div>
-        </div>
-      )}
+          </>
+        )}
+      </AdminDialog>
     </div>
   );
 }

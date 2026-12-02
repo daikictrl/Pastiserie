@@ -6,6 +6,10 @@ import type { QuoteRequestRow } from '../../lib/database.types';
 
 interface QuoteRequestsPanelProps {
   quotes: QuoteRequestRow[];
+  totalQuotesCount: number;
+  hasMoreQuotes: boolean;
+  loadingMoreQuotes: boolean;
+  onLoadMoreQuotes: () => Promise<void>;
   onRefresh: () => Promise<void>;
   onNotify: (type: 'success' | 'error', message: string) => void;
 }
@@ -28,6 +32,10 @@ const STATUS_STYLES: Record<QuoteRequestRow['status'], string> = {
 
 export function QuoteRequestsPanel({
   quotes,
+  totalQuotesCount,
+  hasMoreQuotes,
+  loadingMoreQuotes,
+  onLoadMoreQuotes,
   onRefresh,
   onNotify,
 }: QuoteRequestsPanelProps) {
@@ -106,7 +114,7 @@ export function QuoteRequestsPanel({
             statusFilter === 'all' ? 'bg-[#261E18] text-white' : 'bg-[#FAF7F2] text-[#6B5E52]'
           }`}
         >
-          {t('admin.common.all')} ({quotes.length})
+          {t('admin.common.all')} ({totalQuotesCount})
         </button>
         {STATUS_OPTIONS.map((status) => (
           <button
@@ -222,6 +230,20 @@ export function QuoteRequestsPanel({
         {filtered.length === 0 && (
           <div className="bg-white rounded-2xl border border-[#E8DDCE] py-14 text-center text-xs text-[#8C7D70]">
             {t('admin.quotes.empty')}
+          </div>
+        )}
+
+        {hasMoreQuotes && (
+          <div className="text-center pt-2">
+            <button
+              type="button"
+              disabled={loadingMoreQuotes}
+              onClick={() => void onLoadMoreQuotes()}
+              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-full bg-white border border-[#DFCBB5] text-xs font-semibold text-[#261E18] hover:bg-[#FAF7F2] disabled:opacity-60 shadow-2xs cursor-pointer"
+            >
+              {loadingMoreQuotes && <Loader2 className="w-3.5 h-3.5 animate-spin text-[#B38743]" />}
+              <span>{t('admin.quotes.loadMore', { count: Math.max(totalQuotesCount - quotes.length, 0) })}</span>
+            </button>
           </div>
         )}
       </div>

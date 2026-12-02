@@ -1,13 +1,19 @@
 import { useState, useMemo, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Plus, Pencil, Trash2, Star, Eye, EyeOff, Search, X, Check, Loader2 } from 'lucide-react';
+import { Plus, Pencil, Trash2, Star, Eye, EyeOff, Search, Check, Loader2 } from 'lucide-react';
 import { supabase } from '../../lib/supabase';
-import type { CakeTierRow, CakeModelRow } from '../../lib/database.types';
+import type { Database, CakeTierRow, CakeModelRow } from '../../lib/database.types';
 import { ImageUploadField } from './ImageUploadField';
+import { AdminDialog } from './AdminDialog';
 
 interface CakeModelsPanelProps {
   tiers: CakeTierRow[];
   models: CakeModelRow[];
+  totalModelsCount: number;
+  modelCountsByTier: Record<number, number>;
+  hasMoreModels: boolean;
+  loadingMoreModels: boolean;
+  onLoadMoreModels: () => Promise<void>;
   onRefresh: () => Promise<void>;
   onNotify: (type: 'success' | 'error', message: string) => void;
 }
@@ -25,6 +31,11 @@ interface ModelFormState {
 export function CakeModelsPanel({
   tiers,
   models,
+  totalModelsCount,
+  modelCountsByTier,
+  hasMoreModels,
+  loadingMoreModels,
+  onLoadMoreModels,
   onRefresh,
   onNotify,
 }: CakeModelsPanelProps) {
@@ -33,10 +44,10 @@ export function CakeModelsPanel({
 
   const [selectedTierId, setSelectedTierId] = useState<number | 'all'>('all');
   const [search, setSearch] = useState('');
-  const [pageSize, setPageSize] = useState(24);
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<CakeModelRow | null>(null);
   const [saving, setSaving] = useState(false);
+  const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<CakeModelRow | null>(null);
   const [deleting, setDeleting] = useState(false);
 
@@ -69,15 +80,41 @@ export function CakeModelsPanel({
     });
   }, [models, selectedTierId, search]);
 
-  const visibleModels = filteredModels.slice(0, pageSize);
+  const remainingModelsCount = Math.max(totalModelsCount - models.length, 0);
+  const subtitleCount = search.trim()
+    ? filteredModels.length
+    : selectedTierId === 'all'
+      ? totalModelsCount
+      : (modelCountsByTier[selectedTierId] ?? 0);
 
   const suggestNextRef = (tierId: number) => {
     const tier = tierMap.get(tierId);
     const tierModels = models.filter((m) => m.tier_id === tierId);
     const prefix = tier ? tier.slug.toUpperCase() : 'CAKE';
+    const prefixWithDash = `${prefix}-`;
+    const existingRefs = new Set(models.map((m) => m.ref_code.trim().toUpperCase()));
+
+    let nextNumber =
+      tierModels.reduce((max, model) => {
+        const normalized = model.ref_code.trim().toUpperCase();
+        if (!normalized.startsWith(prefixWithDash)) return max;
+        const suffix = normalized.slice(prefixWithDash.length);
+        if (!/^\d+$/.test(suffix)) return max;
+        const parsed = Number.parseInt(suffix, 10);
+        return Number.isSafeInteger(parsed) && parsed < Number.MAX_SAFE_INTEGER && parsed > max
+          ? parsed
+          : max;
+      }, 0) + 1;
+
+    let refCode = `${prefix}-${String(nextNumber).padStart(2, '0')}`;
+    while (existingRefs.has(refCode)) {
+      nextNumber += 1;
+      refCode = `${prefix}-${String(nextNumber).padStart(2, '0')}`;
+    }
+
     return {
-      ref_code: `${prefix}-${String(tierModels.length + 1).padStart(2, '0')}`,
-      sort_order: String(tierModels.length + 1),
+      ref_code: refCode,
+      sort_order: String(Math.max(modelCountsByTier[tierId] ?? 0, tierModels.length) + 1),
     };
   };
 
@@ -85,6 +122,7 @@ export function CakeModelsPanel({
     const defaultTierId = selectedTierId !== 'all' ? selectedTierId : tiers[0]?.id;
     const suggestion = defaultTierId ? suggestNextRef(defaultTierId) : { ref_code: 'CAKE-01', sort_order: '1' };
     setEditing(null);
+    setUploadingPhoto(false);
     setForm({
       tier_id: defaultTierId ? String(defaultTierId) : '',
       ref_code: suggestion.ref_code,
@@ -99,6 +137,7 @@ export function CakeModelsPanel({
 
   const openEdit = (model: CakeModelRow) => {
     setEditing(model);
+    setUploadingPhoto(false);
     setForm({
       tier_id: String(model.tier_id),
       ref_code: model.ref_code,
@@ -113,6 +152,7 @@ export function CakeModelsPanel({
 
   const handleSave = async (e: FormEvent) => {
     e.preventDefault();
+    if (uploadingPhoto) return;
     if (!form.tier_id || !form.image_url.trim()) {
       onNotify('error', t('admin.models.validationError'));
       return;
@@ -130,11 +170,39 @@ export function CakeModelsPanel({
         sort_order: Number(form.sort_order) || 0,
       };
 
-      const { error } = editing
-        ? await supabase.from('cake_models').update(payload).eq('id', editing.id)
-        : await supabase.from('cake_models').insert(payload);
+      if (editing) {
+        const changes: Database['public']['Tables']['cake_models']['Update'] = {};
+        if (payload.tier_id !== editing.tier_id) changes.tier_id = payload.tier_id;
+        if (payload.ref_code !== editing.ref_code) changes.ref_code = payload.ref_code;
+        if (payload.title !== (editing.title || null)) changes.title = payload.title;
+        if (payload.image_url !== editing.image_url) changes.image_url = payload.image_url;
+        if (payload.is_featured !== editing.is_featured) changes.is_featured = payload.is_featured;
+        if (payload.is_active !== editing.is_active) changes.is_active = payload.is_active;
+        if (payload.sort_order !== editing.sort_order) changes.sort_order = payload.sort_order;
 
-      if (error) throw error;
+        if (Object.keys(changes).length === 0) {
+          setModalOpen(false);
+          return;
+        }
+
+        const { data, error } = await supabase
+          .from('cake_models')
+          .update(changes)
+          .eq('id', editing.id)
+          .eq('updated_at', editing.updated_at)
+          .select('id');
+
+        if (error) throw error;
+        if (!data || data.length === 0) {
+          onNotify('error', t('admin.models.toastConflict'));
+          await onRefresh();
+          return;
+        }
+      } else {
+        const { error } = await supabase.from('cake_models').insert(payload);
+        if (error) throw error;
+      }
+
       onNotify('success', editing ? t('admin.models.toastUpdated') : t('admin.models.toastCreated'));
       setModalOpen(false);
       await onRefresh();
@@ -193,7 +261,7 @@ export function CakeModelsPanel({
         <div>
           <h2 className="font-playfair text-2xl font-bold text-[#261E18]">{t('admin.models.title')}</h2>
           <p className="text-xs text-[#7A6D60] mt-0.5">
-            {t('admin.models.subtitle', { count: filteredModels.length })}
+            {t('admin.models.subtitle', { count: subtitleCount })}
           </p>
         </div>
         <button
@@ -212,28 +280,22 @@ export function CakeModelsPanel({
         <div className="flex items-center gap-1.5 flex-wrap">
           <button
             type="button"
-            onClick={() => {
-              setSelectedTierId('all');
-              setPageSize(24);
-            }}
+            onClick={() => setSelectedTierId('all')}
             className={`px-3 py-1.5 rounded-full text-xs font-medium transition-colors cursor-pointer ${
               selectedTierId === 'all'
                 ? 'bg-[#261E18] text-white'
                 : 'bg-[#FAF7F2] text-[#6B5E52] hover:text-[#261E18]'
             }`}
           >
-            {t('admin.common.all')} ({models.length})
+            {t('admin.common.all')} ({totalModelsCount})
           </button>
           {tiers.map((tier) => {
-            const count = models.filter((m) => m.tier_id === tier.id).length;
+            const count = modelCountsByTier[tier.id] ?? 0;
             return (
               <button
                 key={tier.id}
                 type="button"
-                onClick={() => {
-                  setSelectedTierId(tier.id);
-                  setPageSize(24);
-                }}
+                onClick={() => setSelectedTierId(tier.id)}
                 className={`px-3 py-1.5 rounded-full text-xs font-medium transition-colors cursor-pointer ${
                   selectedTierId === tier.id
                     ? 'bg-[#B38743] text-white'
@@ -260,7 +322,7 @@ export function CakeModelsPanel({
 
       {/* Cards Grid */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6 gap-4">
-        {visibleModels.map((model) => {
+        {filteredModels.map((model) => {
           const tier = tierMap.get(model.tier_id);
           return (
             <div
@@ -337,14 +399,16 @@ export function CakeModelsPanel({
         })}
       </div>
 
-      {filteredModels.length > pageSize && (
+      {hasMoreModels && (
         <div className="text-center pt-2">
           <button
             type="button"
-            onClick={() => setPageSize((prev) => prev + 24)}
-            className="px-5 py-2.5 rounded-full bg-white border border-[#DFCBB5] text-xs font-semibold text-[#261E18] hover:bg-[#FAF7F2] shadow-2xs cursor-pointer"
+            disabled={loadingMoreModels}
+            onClick={() => void onLoadMoreModels()}
+            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-full bg-white border border-[#DFCBB5] text-xs font-semibold text-[#261E18] hover:bg-[#FAF7F2] disabled:opacity-60 shadow-2xs cursor-pointer"
           >
-            {t('admin.models.loadMore', { count: filteredModels.length - pageSize })}
+            {loadingMoreModels && <Loader2 className="w-3.5 h-3.5 animate-spin text-[#B38743]" />}
+            <span>{t('admin.models.loadMore', { count: remainingModelsCount })}</span>
           </button>
         </div>
       )}
@@ -356,23 +420,13 @@ export function CakeModelsPanel({
       )}
 
       {/* Create / Edit Modal */}
-      {modalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
-          <div className="bg-white rounded-3xl border border-[#E8DDCE] shadow-2xl w-full max-w-xl my-auto overflow-hidden">
-            <div className="px-6 py-4 bg-[#FAF7F2] border-b border-[#EFE7DE] flex items-center justify-between">
-              <h3 className="font-playfair text-xl font-bold text-[#261E18]">
-                {editing ? t('admin.models.editModal', { ref: editing.ref_code }) : t('admin.models.newModal')}
-              </h3>
-              <button
-                type="button"
-                onClick={() => setModalOpen(false)}
-                className="p-1.5 rounded-full hover:bg-[#EAE0D3] text-[#4A3E34]"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <form onSubmit={handleSave} className="p-6 space-y-4">
+      <AdminDialog
+        open={modalOpen}
+        onClose={() => setModalOpen(false)}
+        title={editing ? t('admin.models.editModal', { ref: editing.ref_code }) : t('admin.models.newModal')}
+        closeDisabled={saving}
+      >
+        <form onSubmit={handleSave} className="p-6 space-y-4">
               <div className="grid sm:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-semibold text-[#4A3E34] uppercase mb-1">
@@ -445,7 +499,8 @@ export function CakeModelsPanel({
                 label={t('admin.models.cakePhoto')}
                 value={form.image_url}
                 folder="cakes"
-                onChange={(url) => setForm({ ...form, image_url: url })}
+                onChange={(url) => setForm((prev) => ({ ...prev, image_url: url }))}
+                onUploadingChange={setUploadingPhoto}
                 required
               />
 
@@ -480,7 +535,7 @@ export function CakeModelsPanel({
                 </button>
                 <button
                   type="submit"
-                  disabled={saving}
+                  disabled={saving || uploadingPhoto}
                   className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#261E18] hover:bg-[#3D3228] disabled:opacity-60 text-white text-xs font-medium cursor-pointer"
                 >
                   {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
@@ -488,21 +543,27 @@ export function CakeModelsPanel({
                 </button>
               </div>
             </form>
-          </div>
-        </div>
-      )}
+      </AdminDialog>
 
       {/* Delete Confirmation */}
-      {deleteTarget && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl border border-[#E8DDCE] shadow-2xl max-w-md w-full p-6 space-y-4">
-            <h3 className="font-playfair text-xl font-bold text-[#261E18]">{t('admin.models.deleteTitle')}</h3>
+      <AdminDialog
+        open={Boolean(deleteTarget)}
+        onClose={() => setDeleteTarget(null)}
+        title={t('admin.models.deleteTitle')}
+        role="alertdialog"
+        maxWidthClass="max-w-md"
+        showHeader={false}
+        closeDisabled={deleting}
+      >
+        {deleteTarget && (
+          <>
             <p className="text-xs text-[#6B5E52]">
               {t('admin.models.deleteWarn', { ref: deleteTarget.ref_code })}
             </p>
             <div className="flex justify-end gap-2.5 pt-2">
               <button
                 type="button"
+                disabled={deleting}
                 onClick={() => setDeleteTarget(null)}
                 className="px-4 py-2 rounded-xl border border-[#DDD0C2] text-xs font-medium text-[#4A3E34] cursor-pointer"
               >
@@ -518,9 +579,9 @@ export function CakeModelsPanel({
                 <span>{t('admin.models.deleteBtn')}</span>
               </button>
             </div>
-          </div>
-        </div>
-      )}
+          </>
+        )}
+      </AdminDialog>
     </div>
   );
 }

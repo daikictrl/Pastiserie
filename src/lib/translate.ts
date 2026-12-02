@@ -23,20 +23,25 @@ async function invokeTranslate<T>(payload: Record<string, unknown>): Promise<T> 
 
   if (error) {
     // Extract detailed error message from FunctionsHttpError if available
+    let detailedMessage: string | undefined;
     const context = (error as { context?: Response }).context;
-    if (context) {
+    if (context && typeof context.json === 'function') {
       try {
-        const body = await context.json();
-        if (body?.error) {
-          throw new Error(body.error);
+        const body: unknown = await context.json();
+        if (
+          body &&
+          typeof body === 'object' &&
+          'error' in body &&
+          typeof (body as { error?: unknown }).error === 'string' &&
+          (body as { error: string }).error.trim()
+        ) {
+          detailedMessage = (body as { error: string }).error;
         }
-      } catch (parseErr) {
-        if (parseErr instanceof Error && parseErr.message !== error.message) {
-          throw parseErr;
-        }
+      } catch {
+        // Ignore JSON parse/read failures and preserve error.message
       }
     }
-    throw new Error(error.message || 'Auto-translation request failed.');
+    throw new Error(detailedMessage || error.message || 'Auto-translation request failed.');
   }
 
   if (!data || data.error) {

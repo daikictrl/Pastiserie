@@ -173,6 +173,9 @@ const resources = {
         "sync": "Actualiser",
         "loadingDb": "Chargement de la base de données Sweetmeats...",
         "loadError": "Impossible de charger les données depuis Supabase.",
+        "openMenu": "Ouvrir le menu",
+        "closeMenu": "Fermer le menu",
+        "mobileNavLabel": "Navigation administrateur",
         "tabs": {
           "overview": "Vue d'ensemble",
           "tiers": "Gammes Gâteaux",
@@ -199,6 +202,7 @@ const resources = {
         },
         "common": {
           "cancel": "Annuler",
+          "close": "Fermer",
           "saveChanges": "Enregistrer",
           "delete": "Supprimer",
           "edit": "Modifier",
@@ -244,6 +248,8 @@ const resources = {
           "editModal": "Modifier la gamme",
           "newModal": "Nouvelle gamme de prix",
           "slug": "Identifiant (slug)",
+          "slugRequired": "Veuillez saisir un identifiant (slug) valide.",
+          "titleRequired": "Veuillez saisir un titre.",
           "priceFcfa": "Prix (FCFA)",
           "displayPrice": "Prix affiché",
           "titleFr": "Titre (FR)",
@@ -295,6 +301,7 @@ const resources = {
           "toastHidden": "Modèle masqué.",
           "toastDeleted": "Modèle #{{ref}} supprimé.",
           "toastSaveError": "Impossible d'enregistrer le modèle.",
+          "toastConflict": "Ce modèle a été modifié ailleurs. Rouvrez l'éditeur pour consulter la dernière version avant d'enregistrer.",
           "toastDeleteError": "Impossible de supprimer le modèle."
         },
         "products": {
@@ -368,6 +375,7 @@ const resources = {
           "notesPlaceholder": "Ajouter des notes internes (acompte versé, adresse de livraison, etc.)...",
           "saveNote": "Enregistrer la note",
           "empty": "Aucune demande de devis dans cette catégorie pour le moment.",
+          "loadMore": "Charger plus ({{count}} restantes)",
           "deleteTitle": "Supprimer cette demande ?",
           "deleteWarn": "Supprimer définitivement la demande de devis de {{name}} ?",
           "deleteTooltip": "Supprimer la demande",
@@ -557,6 +565,9 @@ const resources = {
         "sync": "Sync",
         "loadingDb": "Loading Sweetmeats database...",
         "loadError": "Failed to load data from Supabase.",
+        "openMenu": "Open menu",
+        "closeMenu": "Close menu",
+        "mobileNavLabel": "Admin navigation",
         "tabs": {
           "overview": "Overview",
           "tiers": "Cake Tiers",
@@ -583,6 +594,7 @@ const resources = {
         },
         "common": {
           "cancel": "Cancel",
+          "close": "Close",
           "saveChanges": "Save Changes",
           "delete": "Delete",
           "edit": "Edit",
@@ -628,6 +640,8 @@ const resources = {
           "editModal": "Edit Cake Tier",
           "newModal": "New Cake Tier",
           "slug": "Slug",
+          "slugRequired": "Please enter a valid slug.",
+          "titleRequired": "Please enter a title.",
           "priceFcfa": "Price (FCFA)",
           "displayPrice": "Display Price",
           "titleFr": "Title (FR)",
@@ -679,6 +693,7 @@ const resources = {
           "toastHidden": "Design hidden.",
           "toastDeleted": "Deleted design #{{ref}}.",
           "toastSaveError": "Failed to save cake design.",
+          "toastConflict": "This cake design was updated elsewhere. Reopen the editor to review the latest version before saving.",
           "toastDeleteError": "Failed to delete cake design."
         },
         "products": {
@@ -752,6 +767,7 @@ const resources = {
           "notesPlaceholder": "Add internal studio notes (deposit paid, delivery address, etc.)...",
           "saveNote": "Save Note",
           "empty": "No quote requests in this category yet.",
+          "loadMore": "Load more ({{count}} remaining)",
           "deleteTitle": "Delete Quote Request?",
           "deleteWarn": "Permanently remove the quote request from {{name}}?",
           "deleteTooltip": "Delete inquiry",

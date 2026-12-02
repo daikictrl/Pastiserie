@@ -13,7 +13,6 @@ interface ProductsPanelProps {
 }
 
 interface ProductFormState {
-  slug: string;
   category: 'sweet_pastry' | 'savory_catering';
   title: string;
   description: string;
@@ -28,7 +27,6 @@ interface ProductFormState {
 }
 
 const emptyProduct: ProductFormState = {
-  slug: '',
   category: 'sweet_pastry',
   title: '',
   description: '',
@@ -90,7 +88,6 @@ export function ProductsPanel({ products, onRefresh, onNotify }: ProductsPanelPr
     setShowOtherLang(false);
     setOtherLangEdited(false);
     setForm({
-      slug: item.slug,
       category: item.category,
       title: isFr ? item.title_fr : item.title_en,
       description: isFr ? item.description_fr : item.description_en,
@@ -113,6 +110,17 @@ export function ProductsPanel({ products, onRefresh, onNotify }: ProductsPanelPr
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, '-')
       .replace(/^-+|-+$/g, '');
+
+  const buildUniqueSlug = (baseText: string) => {
+    const base = slugify(baseText) || `item-${Date.now()}`;
+    const existing = new Set(products.map((p) => p.slug.toLowerCase()));
+    if (!existing.has(base)) return base;
+    let suffix = 2;
+    while (existing.has(`${base}-${suffix}`)) {
+      suffix += 1;
+    }
+    return `${base}-${suffix}`;
+  };
 
   const handleGenerateDescription = async () => {
     const titleTrimmed = form.title.trim();
@@ -201,9 +209,7 @@ export function ProductsPanel({ products, onRefresh, onNotify }: ProductsPanelPr
         badge_en = editing.badge_en;
       }
 
-      const computedSlug = form.slug.trim()
-        ? slugify(form.slug)
-        : slugify(title_fr || titleTrimmed || `item-${Date.now()}`);
+      const computedSlug = editing ? editing.slug : buildUniqueSlug(title_fr || titleTrimmed);
 
       const payload = {
         slug: computedSlug,
@@ -520,31 +526,17 @@ export function ProductsPanel({ products, onRefresh, onNotify }: ProductsPanelPr
                 />
               </div>
 
-              <div className="grid sm:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs font-semibold text-[#4A3E34] uppercase mb-1">
-                    {t('admin.common.badge')}
-                  </label>
-                  <input
-                    type="text"
-                    value={form.badge}
-                    onChange={(e) => setForm({ ...form, badge: e.target.value })}
-                    placeholder={t('admin.products.badgePlaceholder')}
-                    className="w-full rounded-xl px-3.5 py-2.5 text-sm border border-[#DDD0C2] focus:outline-none focus:border-[#B38743]"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-[#4A3E34] uppercase mb-1">
-                    {t('admin.products.slug')}
-                  </label>
-                  <input
-                    type="text"
-                    value={form.slug}
-                    onChange={(e) => setForm({ ...form, slug: e.target.value })}
-                    placeholder={t('admin.products.slugPlaceholder')}
-                    className="w-full rounded-xl px-3.5 py-2.5 text-sm border border-[#DDD0C2] focus:outline-none focus:border-[#B38743]"
-                  />
-                </div>
+              <div>
+                <label className="block text-xs font-semibold text-[#4A3E34] uppercase mb-1">
+                  {t('admin.common.badge')}
+                </label>
+                <input
+                  type="text"
+                  value={form.badge}
+                  onChange={(e) => setForm({ ...form, badge: e.target.value })}
+                  placeholder={t('admin.products.badgePlaceholder')}
+                  className="w-full rounded-xl px-3.5 py-2.5 text-sm border border-[#DDD0C2] focus:outline-none focus:border-[#B38743]"
+                />
               </div>
 
               {editing && (

@@ -171,10 +171,6 @@ export default function AdminLogin({ onSuccess }: AdminLoginProps) {
             </button>
           </form>
         </div>
-
-        <p className="text-center text-[11px] text-[#8C7D70] mt-5">
-          {t('admin.protectedBy')}
-        </p>
       </div>
     </div>
   );

@@ -9,10 +9,16 @@ import { AdminDialog } from './AdminDialog';
 interface CakeModelsPanelProps {
   tiers: CakeTierRow[];
   models: CakeModelRow[];
+  selectedTierId: number | 'all';
+  search: string;
   totalModelsCount: number;
+  filteredModelsTotalCount: number;
   modelCountsByTier: Record<number, number>;
+  loadingModels: boolean;
   hasMoreModels: boolean;
   loadingMoreModels: boolean;
+  onSelectTier: (tierId: number | 'all') => void;
+  onSearchChange: (search: string) => void;
   onLoadMoreModels: () => Promise<void>;
   onRefresh: () => Promise<void>;
   onNotify: (type: 'success' | 'error', message: string) => void;
@@ -31,10 +37,16 @@ interface ModelFormState {
 export function CakeModelsPanel({
   tiers,
   models,
+  selectedTierId,
+  search,
   totalModelsCount,
+  filteredModelsTotalCount,
   modelCountsByTier,
+  loadingModels,
   hasMoreModels,
   loadingMoreModels,
+  onSelectTier,
+  onSearchChange,
   onLoadMoreModels,
   onRefresh,
   onNotify,
@@ -42,8 +54,6 @@ export function CakeModelsPanel({
   const { t, i18n } = useTranslation();
   const isFr = i18n.language.startsWith('fr');
 
-  const [selectedTierId, setSelectedTierId] = useState<number | 'all'>('all');
-  const [search, setSearch] = useState('');
   const [modalOpen, setModalOpen] = useState(false);
   const [editorSessionId, setEditorSessionId] = useState(0);
   const editorSessionRef = useRef(0);
@@ -69,25 +79,7 @@ export function CakeModelsPanel({
     return map;
   }, [tiers]);
 
-  const filteredModels = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return models.filter((m) => {
-      if (selectedTierId !== 'all' && m.tier_id !== selectedTierId) return false;
-      if (!q) return true;
-      return (
-        m.ref_code.toLowerCase().includes(q) ||
-        (m.title && m.title.toLowerCase().includes(q)) ||
-        m.image_url.toLowerCase().includes(q)
-      );
-    });
-  }, [models, selectedTierId, search]);
-
-  const remainingModelsCount = Math.max(totalModelsCount - models.length, 0);
-  const subtitleCount = search.trim()
-    ? filteredModels.length
-    : selectedTierId === 'all'
-      ? totalModelsCount
-      : (modelCountsByTier[selectedTierId] ?? 0);
+  const remainingModelsCount = Math.max(filteredModelsTotalCount - models.length, 0);
 
   const suggestNextRef = (tierId: number) => {
     const tier = tierMap.get(tierId);
@@ -96,17 +88,18 @@ export function CakeModelsPanel({
     const prefixWithDash = `${prefix}-`;
     const existingRefs = new Set(models.map((m) => m.ref_code.trim().toUpperCase()));
 
-    let nextNumber =
-      tierModels.reduce((max, model) => {
-        const normalized = model.ref_code.trim().toUpperCase();
-        if (!normalized.startsWith(prefixWithDash)) return max;
-        const suffix = normalized.slice(prefixWithDash.length);
-        if (!/^\d+$/.test(suffix)) return max;
-        const parsed = Number.parseInt(suffix, 10);
-        return Number.isSafeInteger(parsed) && parsed < Number.MAX_SAFE_INTEGER && parsed > max
-          ? parsed
-          : max;
-      }, 0) + 1;
+    const maxLoadedNumber = tierModels.reduce((max, model) => {
+      const normalized = model.ref_code.trim().toUpperCase();
+      if (!normalized.startsWith(prefixWithDash)) return max;
+      const suffix = normalized.slice(prefixWithDash.length);
+      if (!/^\d+$/.test(suffix)) return max;
+      const parsed = Number.parseInt(suffix, 10);
+      return Number.isSafeInteger(parsed) && parsed < Number.MAX_SAFE_INTEGER && parsed > max
+        ? parsed
+        : max;
+    }, 0);
+
+    let nextNumber = Math.max(maxLoadedNumber, modelCountsByTier[tierId] ?? 0) + 1;
 
     let refCode = `${prefix}-${String(nextNumber).padStart(2, '0')}`;
     while (existingRefs.has(refCode)) {
@@ -275,7 +268,7 @@ export function CakeModelsPanel({
         <div>
           <h2 className="font-playfair text-2xl font-bold text-[#261E18]">{t('admin.models.title')}</h2>
           <p className="text-xs text-[#7A6D60] mt-0.5">
-            {t('admin.models.subtitle', { count: subtitleCount })}
+            {t('admin.models.subtitle', { count: filteredModelsTotalCount })}
           </p>
         </div>
         <button
@@ -294,7 +287,7 @@ export function CakeModelsPanel({
         <div className="flex items-center gap-1.5 flex-wrap">
           <button
             type="button"
-            onClick={() => setSelectedTierId('all')}
+            onClick={() => onSelectTier('all')}
             className={`px-3 py-1.5 rounded-full text-xs font-medium transition-colors cursor-pointer ${
               selectedTierId === 'all'
                 ? 'bg-[#261E18] text-white'
@@ -309,7 +302,7 @@ export function CakeModelsPanel({
               <button
                 key={tier.id}
                 type="button"
-                onClick={() => setSelectedTierId(tier.id)}
+                onClick={() => onSelectTier(tier.id)}
                 className={`px-3 py-1.5 rounded-full text-xs font-medium transition-colors cursor-pointer ${
                   selectedTierId === tier.id
                     ? 'bg-[#B38743] text-white'
@@ -327,7 +320,7 @@ export function CakeModelsPanel({
           <input
             type="text"
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            onChange={(e) => onSearchChange(e.target.value)}
             placeholder={t('admin.models.searchPlaceholder')}
             className="w-full bg-[#FAF7F2] rounded-xl pl-9 pr-3 py-2 text-xs border border-[#E6DDD2] focus:outline-none focus:border-[#B38743]"
           />
@@ -335,8 +328,13 @@ export function CakeModelsPanel({
       </div>
 
       {/* Cards Grid */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6 gap-4">
-        {filteredModels.map((model) => {
+      {loadingModels ? (
+        <div className="bg-white rounded-2xl border border-[#E8DDCE] py-14 flex items-center justify-center">
+          <Loader2 className="w-6 h-6 animate-spin text-[#B38743]" />
+        </div>
+      ) : (
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6 gap-4">
+          {models.map((model) => {
           const tier = tierMap.get(model.tier_id);
           return (
             <div
@@ -411,9 +409,10 @@ export function CakeModelsPanel({
             </div>
           );
         })}
-      </div>
+        </div>
+      )}
 
-      {hasMoreModels && (
+      {!loadingModels && hasMoreModels && (
         <div className="text-center pt-2">
           <button
             type="button"
@@ -427,7 +426,7 @@ export function CakeModelsPanel({
         </div>
       )}
 
-      {filteredModels.length === 0 && (
+      {!loadingModels && models.length === 0 && (
         <div className="bg-white rounded-2xl border border-[#E8DDCE] py-14 text-center text-xs text-[#8C7D70]">
           {t('admin.models.empty')}
         </div>

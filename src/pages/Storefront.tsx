@@ -1,4 +1,4 @@
-import { useState, useMemo, type FormEvent } from 'react';
+import { useState, useMemo, useRef, useEffect, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { Icon } from '@iconify/react';
 import CountUp from 'react-countup';
@@ -41,7 +41,18 @@ export default function Storefront() {
   const [quoteGuests, setQuoteGuests] = useState('');
   const [quoteBudget, setQuoteBudget] = useState('15 000 - 25 000 FCFA');
   const [quoteFlavor, setQuoteFlavor] = useState('');
-  const [quoteSubmitted, setQuoteSubmitted] = useState(false);
+  const [quoteStatus, setQuoteStatus] = useState<'idle' | 'saved' | 'whatsapp_only'>('idle');
+  const quoteSubmitIdRef = useRef(0);
+  const quoteStatusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      quoteSubmitIdRef.current += 1;
+      if (quoteStatusTimerRef.current !== null) {
+        clearTimeout(quoteStatusTimerRef.current);
+      }
+    };
+  }, []);
 
   const totalModelsCount = useMemo(
     () => tiers.reduce((sum, tier) => sum + tier.models.length, 0),
@@ -102,16 +113,6 @@ export default function Storefront() {
   const handleCustomQuoteSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
 
-    // Persist inquiry in Supabase so it appears in /admin
-    void submitQuoteRequest({
-      customerName: quoteName,
-      occasion: quoteOccasion,
-      eventDate: quoteDate || undefined,
-      guestCount: quoteGuests || undefined,
-      budgetEstimate: quoteBudget || undefined,
-      flavorOrTheme: quoteFlavor || undefined,
-    });
-
     const msg = [
       `Bonjour Sweetmeats ! 👋`,
       `Je souhaite demander un devis personnalisé :`,
@@ -126,13 +127,41 @@ export default function Storefront() {
       .filter(Boolean)
       .join('\n');
 
-    setQuoteSubmitted(true);
-    setTimeout(() => setQuoteSubmitted(false), 5000);
+    // Open WhatsApp immediately so database latency or failure never blocks customer contact
     window.open(
       `https://wa.me/${WHATSAPP_PHONE}?text=${encodeURIComponent(msg)}`,
       '_blank',
       'noopener,noreferrer'
     );
+
+    const submitId = ++quoteSubmitIdRef.current;
+    if (quoteStatusTimerRef.current !== null) {
+      clearTimeout(quoteStatusTimerRef.current);
+      quoteStatusTimerRef.current = null;
+    }
+
+    let saved = false;
+    try {
+      // Persist inquiry in Supabase so it appears in /admin
+      saved = await submitQuoteRequest({
+        customerName: quoteName,
+        occasion: quoteOccasion,
+        eventDate: quoteDate || undefined,
+        guestCount: quoteGuests || undefined,
+        budgetEstimate: quoteBudget || undefined,
+        flavorOrTheme: quoteFlavor || undefined,
+      });
+    } catch {
+      saved = false;
+    }
+
+    if (submitId !== quoteSubmitIdRef.current) return;
+
+    setQuoteStatus(saved ? 'saved' : 'whatsapp_only');
+    quoteStatusTimerRef.current = setTimeout(() => {
+      quoteStatusTimerRef.current = null;
+      setQuoteStatus('idle');
+    }, 5000);
   };
 
   const displayedTiers = useMemo(() => {
@@ -976,13 +1005,24 @@ export default function Storefront() {
                   </div>
                 </div>
 
-                {quoteSubmitted && (
+                {quoteStatus === 'saved' && (
                   <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-4 py-2.5 text-xs text-emerald-800 flex items-center gap-2">
                     <Icon icon="solar:check-circle-bold" className="text-base text-emerald-600 shrink-0" />
                     <span>
                       {isFr
                         ? 'Demande enregistrée ! WhatsApp a été ouvert pour finaliser avec notre atelier.'
                         : 'Inquiry saved! WhatsApp has been opened to finalize with our studio.'}
+                    </span>
+                  </div>
+                )}
+
+                {quoteStatus === 'whatsapp_only' && (
+                  <div className="rounded-xl bg-amber-50 border border-amber-200 px-4 py-2.5 text-xs text-amber-800 flex items-center gap-2">
+                    <Icon icon="solar:info-circle-bold" className="text-base text-amber-600 shrink-0" />
+                    <span>
+                      {isFr
+                        ? 'WhatsApp a été ouvert pour finaliser votre demande avec notre atelier (enregistrement en ligne indisponible pour le moment).'
+                        : 'WhatsApp has been opened to finalize your inquiry with our studio (online saving is currently unavailable).'}
                     </span>
                   </div>
                 )}

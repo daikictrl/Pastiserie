@@ -1,4 +1,4 @@
-import { useState, useMemo, type FormEvent } from 'react';
+import { useState, useMemo, useRef, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Plus, Pencil, Trash2, Star, Eye, EyeOff, Search, Check, Loader2 } from 'lucide-react';
 import { supabase } from '../../lib/supabase';
@@ -45,6 +45,8 @@ export function CakeModelsPanel({
   const [selectedTierId, setSelectedTierId] = useState<number | 'all'>('all');
   const [search, setSearch] = useState('');
   const [modalOpen, setModalOpen] = useState(false);
+  const [editorSessionId, setEditorSessionId] = useState(0);
+  const editorSessionRef = useRef(0);
   const [editing, setEditing] = useState<CakeModelRow | null>(null);
   const [saving, setSaving] = useState(false);
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
@@ -118,7 +120,16 @@ export function CakeModelsPanel({
     };
   };
 
+  const closeModal = () => {
+    editorSessionRef.current += 1;
+    setUploadingPhoto(false);
+    setModalOpen(false);
+  };
+
   const openCreate = () => {
+    const nextSession = editorSessionRef.current + 1;
+    editorSessionRef.current = nextSession;
+    setEditorSessionId(nextSession);
     const defaultTierId = selectedTierId !== 'all' ? selectedTierId : tiers[0]?.id;
     const suggestion = defaultTierId ? suggestNextRef(defaultTierId) : { ref_code: 'CAKE-01', sort_order: '1' };
     setEditing(null);
@@ -136,6 +147,9 @@ export function CakeModelsPanel({
   };
 
   const openEdit = (model: CakeModelRow) => {
+    const nextSession = editorSessionRef.current + 1;
+    editorSessionRef.current = nextSession;
+    setEditorSessionId(nextSession);
     setEditing(model);
     setUploadingPhoto(false);
     setForm({
@@ -181,7 +195,7 @@ export function CakeModelsPanel({
         if (payload.sort_order !== editing.sort_order) changes.sort_order = payload.sort_order;
 
         if (Object.keys(changes).length === 0) {
-          setModalOpen(false);
+          closeModal();
           return;
         }
 
@@ -204,7 +218,7 @@ export function CakeModelsPanel({
       }
 
       onNotify('success', editing ? t('admin.models.toastUpdated') : t('admin.models.toastCreated'));
-      setModalOpen(false);
+      closeModal();
       await onRefresh();
     } catch (err) {
       onNotify('error', err instanceof Error ? err.message : t('admin.models.toastSaveError'));
@@ -422,7 +436,7 @@ export function CakeModelsPanel({
       {/* Create / Edit Modal */}
       <AdminDialog
         open={modalOpen}
-        onClose={() => setModalOpen(false)}
+        onClose={closeModal}
         title={editing ? t('admin.models.editModal', { ref: editing.ref_code }) : t('admin.models.newModal')}
         closeDisabled={saving}
       >
@@ -499,8 +513,14 @@ export function CakeModelsPanel({
                 label={t('admin.models.cakePhoto')}
                 value={form.image_url}
                 folder="cakes"
-                onChange={(url) => setForm((prev) => ({ ...prev, image_url: url }))}
-                onUploadingChange={setUploadingPhoto}
+                onChange={(url) => {
+                  if (editorSessionId !== editorSessionRef.current) return;
+                  setForm((prev) => ({ ...prev, image_url: url }));
+                }}
+                onUploadingChange={(uploading) => {
+                  if (editorSessionId !== editorSessionRef.current) return;
+                  setUploadingPhoto(uploading);
+                }}
                 required
               />
 
@@ -528,7 +548,7 @@ export function CakeModelsPanel({
               <div className="pt-4 border-t border-[#EFE7DE] flex justify-end gap-2.5">
                 <button
                   type="button"
-                  onClick={() => setModalOpen(false)}
+                  onClick={closeModal}
                   className="px-4 py-2.5 rounded-xl border border-[#DDD0C2] text-xs font-medium text-[#4A3E34] cursor-pointer"
                 >
                   {t('admin.common.cancel')}

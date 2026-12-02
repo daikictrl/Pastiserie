@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Plus, Pencil, Trash2, Check, Loader2, Sparkles, ChevronDown } from 'lucide-react';
 import { supabase } from '../../lib/supabase';
@@ -57,8 +57,29 @@ export function CakeTiersPanel({
   const [generatingDesc, setGeneratingDesc] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<CakeTierRow | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const editorSessionRef = useRef(0);
+  const descriptionRevRef = useRef(0);
+  const genRequestIdRef = useRef(0);
+
+  useEffect(() => {
+    return () => {
+      editorSessionRef.current += 1;
+      genRequestIdRef.current += 1;
+    };
+  }, []);
+
+  const closeModal = () => {
+    editorSessionRef.current += 1;
+    genRequestIdRef.current += 1;
+    setGeneratingDesc(false);
+    setModalOpen(false);
+  };
 
   const openCreate = () => {
+    editorSessionRef.current += 1;
+    descriptionRevRef.current += 1;
+    genRequestIdRef.current += 1;
+    setGeneratingDesc(false);
     setEditing(null);
     setFieldErrors({});
     setShowOtherLang(false);
@@ -71,6 +92,10 @@ export function CakeTiersPanel({
   };
 
   const openEdit = (tier: CakeTierRow) => {
+    editorSessionRef.current += 1;
+    descriptionRevRef.current += 1;
+    genRequestIdRef.current += 1;
+    setGeneratingDesc(false);
     setEditing(tier);
     setFieldErrors({});
     setShowOtherLang(false);
@@ -96,6 +121,10 @@ export function CakeTiersPanel({
       return;
     }
 
+    const sessionId = editorSessionRef.current;
+    const descriptionRev = descriptionRevRef.current;
+    const requestId = ++genRequestIdRef.current;
+
     setGeneratingDesc(true);
     try {
       const existingExamples = tiers
@@ -113,12 +142,28 @@ export function CakeTiersPanel({
         existingExamples,
       });
 
+      if (
+        requestId !== genRequestIdRef.current ||
+        sessionId !== editorSessionRef.current ||
+        descriptionRev !== descriptionRevRef.current
+      ) {
+        return;
+      }
+
+      descriptionRevRef.current += 1;
       setForm((prev) => ({ ...prev, description: generated }));
       onNotify('success', t('admin.common.aiDescriptionGenerated'));
     } catch (err) {
-      onNotify('error', err instanceof Error ? err.message : t('admin.tiers.toastSaveError'));
+      if (
+        requestId === genRequestIdRef.current &&
+        sessionId === editorSessionRef.current
+      ) {
+        onNotify('error', err instanceof Error ? err.message : t('admin.tiers.toastSaveError'));
+      }
     } finally {
-      setGeneratingDesc(false);
+      if (requestId === genRequestIdRef.current) {
+        setGeneratingDesc(false);
+      }
     }
   };
 
@@ -154,7 +199,9 @@ export function CakeTiersPanel({
         titleTrimmed !== (isFr ? editing.title_fr : editing.title_en) ||
         descTrimmed !== (isFr ? editing.description_fr : editing.description_en);
 
-      const shouldAutoTranslate = !otherLangEdited && primaryChanged;
+      const hasManualOtherLang = Boolean(form.otherTitle.trim() || form.otherDescription.trim());
+      const useManualOtherLang = editing ? otherLangEdited : otherLangEdited && hasManualOtherLang;
+      const shouldAutoTranslate = !useManualOtherLang && primaryChanged;
 
       if (shouldAutoTranslate) {
         setTranslating(true);
@@ -169,7 +216,7 @@ export function CakeTiersPanel({
         description_fr = translated.fr.description;
         description_en = translated.en.description;
         setTranslating(false);
-      } else if (editing && !otherLangEdited) {
+      } else if (editing && !useManualOtherLang) {
         title_fr = editing.title_fr;
         title_en = editing.title_en;
         description_fr = editing.description_fr;
@@ -195,7 +242,7 @@ export function CakeTiersPanel({
       if (error) throw error;
 
       onNotify('success', editing ? t('admin.tiers.toastUpdated') : t('admin.tiers.toastCreated'));
-      setModalOpen(false);
+      closeModal();
       await onRefresh();
     } catch (err) {
       onNotify('error', err instanceof Error ? err.message : t('admin.tiers.toastSaveError'));
@@ -341,7 +388,7 @@ export function CakeTiersPanel({
       {/* Create/Edit Modal (Single-Language + Auto-Translate) */}
       <AdminDialog
         open={modalOpen}
-        onClose={() => setModalOpen(false)}
+        onClose={closeModal}
         title={editing ? t('admin.tiers.editModal') : t('admin.tiers.newModal')}
         closeDisabled={saving}
       >
@@ -461,60 +508,61 @@ export function CakeTiersPanel({
                 <textarea
                   rows={3}
                   value={form.description}
-                  onChange={(e) => setForm({ ...form, description: e.target.value })}
+                  onChange={(e) => {
+                    descriptionRevRef.current += 1;
+                    setForm((prev) => ({ ...prev, description: e.target.value }));
+                  }}
                   className="w-full rounded-xl px-3.5 py-2.5 text-sm border border-[#DDD0C2] focus:outline-none focus:border-[#B38743]"
                 />
               </div>
 
-              {editing && (
-                <div className="rounded-2xl border border-[#EFE7DE] bg-[#FDFBF8] overflow-hidden">
-                  <button
-                    type="button"
-                    onClick={() => setShowOtherLang((prev) => !prev)}
-                    className="w-full px-4 py-2.5 flex items-center justify-between text-xs font-medium text-[#6B5E52] hover:text-[#261E18] cursor-pointer"
-                  >
-                    <span>
-                      {t('admin.common.reviewOtherLang', { lang: isFr ? 'EN' : 'FR' })}
-                    </span>
-                    <ChevronDown
-                      className={`w-4 h-4 transition-transform ${showOtherLang ? 'rotate-180' : ''}`}
-                    />
-                  </button>
-                  {showOtherLang && (
-                    <div className="px-4 pb-4 pt-1 space-y-3 border-t border-[#EFE7DE]">
-                      <p className="text-[11px] text-[#8C7D70]">{t('admin.common.otherLangHint')}</p>
-                      <div>
-                        <label className="block text-[11px] font-semibold text-[#4A3E34] uppercase mb-1">
-                          {isFr ? t('admin.tiers.titleEn') : t('admin.tiers.titleFr')}
-                        </label>
-                        <input
-                          type="text"
-                          value={form.otherTitle}
-                          onChange={(e) => {
-                            setOtherLangEdited(true);
-                            setForm({ ...form, otherTitle: e.target.value });
-                          }}
-                          className="w-full bg-white rounded-xl px-3 py-2 text-xs border border-[#DDD0C2] focus:outline-none focus:border-[#B38743]"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[11px] font-semibold text-[#4A3E34] uppercase mb-1">
-                          {isFr ? t('admin.tiers.descEn') : t('admin.tiers.descFr')}
-                        </label>
-                        <textarea
-                          rows={2}
-                          value={form.otherDescription}
-                          onChange={(e) => {
-                            setOtherLangEdited(true);
-                            setForm({ ...form, otherDescription: e.target.value });
-                          }}
-                          className="w-full bg-white rounded-xl px-3 py-2 text-xs border border-[#DDD0C2] focus:outline-none focus:border-[#B38743]"
-                        />
-                      </div>
+              <div className="rounded-2xl border border-[#EFE7DE] bg-[#FDFBF8] overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => setShowOtherLang((prev) => !prev)}
+                  className="w-full px-4 py-2.5 flex items-center justify-between text-xs font-medium text-[#6B5E52] hover:text-[#261E18] cursor-pointer"
+                >
+                  <span>
+                    {t('admin.common.reviewOtherLang', { lang: isFr ? 'EN' : 'FR' })}
+                  </span>
+                  <ChevronDown
+                    className={`w-4 h-4 transition-transform ${showOtherLang ? 'rotate-180' : ''}`}
+                  />
+                </button>
+                {showOtherLang && (
+                  <div className="px-4 pb-4 pt-1 space-y-3 border-t border-[#EFE7DE]">
+                    <p className="text-[11px] text-[#8C7D70]">{t('admin.common.otherLangHint')}</p>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-[#4A3E34] uppercase mb-1">
+                        {isFr ? t('admin.tiers.titleEn') : t('admin.tiers.titleFr')}
+                      </label>
+                      <input
+                        type="text"
+                        value={form.otherTitle}
+                        onChange={(e) => {
+                          setOtherLangEdited(true);
+                          setForm({ ...form, otherTitle: e.target.value });
+                        }}
+                        className="w-full bg-white rounded-xl px-3 py-2 text-xs border border-[#DDD0C2] focus:outline-none focus:border-[#B38743]"
+                      />
                     </div>
-                  )}
-                </div>
-              )}
+                    <div>
+                      <label className="block text-[11px] font-semibold text-[#4A3E34] uppercase mb-1">
+                        {isFr ? t('admin.tiers.descEn') : t('admin.tiers.descFr')}
+                      </label>
+                      <textarea
+                        rows={2}
+                        value={form.otherDescription}
+                        onChange={(e) => {
+                          setOtherLangEdited(true);
+                          setForm({ ...form, otherDescription: e.target.value });
+                        }}
+                        className="w-full bg-white rounded-xl px-3 py-2 text-xs border border-[#DDD0C2] focus:outline-none focus:border-[#B38743]"
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
 
               <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
                 <div className="sm:w-40">
@@ -544,7 +592,7 @@ export function CakeTiersPanel({
                 <button
                   type="button"
                   disabled={saving}
-                  onClick={() => setModalOpen(false)}
+                  onClick={closeModal}
                   className="px-4 py-2.5 rounded-xl border border-[#DDD0C2] text-xs font-medium text-[#4A3E34] hover:bg-[#FAF7F2] cursor-pointer"
                 >
                   {t('admin.common.cancel')}

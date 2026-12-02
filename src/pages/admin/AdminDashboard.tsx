@@ -33,6 +33,9 @@ import { TestimonialsPanel } from '../../components/admin/TestimonialsPanel';
 import { QuoteRequestsPanel } from '../../components/admin/QuoteRequestsPanel';
 
 type AdminTab = 'overview' | 'tiers' | 'models' | 'products' | 'testimonials' | 'quotes';
+type DatasetKey = 'tiers' | 'models' | 'products' | 'testimonials' | 'quotes';
+
+const DATASET_KEYS: DatasetKey[] = ['tiers', 'models', 'products', 'testimonials', 'quotes'];
 
 const FOCUSABLE_SELECTOR =
   'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
@@ -66,10 +69,20 @@ export default function AdminDashboard({ adminEmail }: AdminDashboardProps) {
   const [newQuotesCount, setNewQuotesCount] = useState(0);
   const [quotesHasMore, setQuotesHasMore] = useState(false);
   const [loadingMoreQuotes, setLoadingMoreQuotes] = useState(false);
+  const [datasetErrors, setDatasetErrors] = useState<Partial<Record<DatasetKey, string>>>({});
+  const [retryingDatasets, setRetryingDatasets] = useState<Partial<Record<DatasetKey, boolean>>>({});
 
   const [toast, setToast] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const loadRequestIdRef = useRef(0);
+  const datasetRequestIdsRef = useRef<Record<DatasetKey, number>>({
+    tiers: 0,
+    models: 0,
+    products: 0,
+    testimonials: 0,
+    quotes: 0,
+  });
+  const tiersRef = useRef<CakeTierRow[]>([]);
   const modelsOffsetRef = useRef(0);
   const quotesOffsetRef = useRef(0);
   const loadingMoreModelsRef = useRef(false);
@@ -97,123 +110,217 @@ export default function AdminDashboard({ adminEmail }: AdminDashboardProps) {
   useEffect(() => {
     return () => {
       loadRequestIdRef.current += 1;
+      for (const key of DATASET_KEYS) {
+        datasetRequestIdsRef.current[key] += 1;
+      }
       if (toastTimerRef.current !== null) {
         clearTimeout(toastTimerRef.current);
       }
     };
   }, []);
 
-  const loadAll = useCallback(async (isManualRefresh = false) => {
-    const requestId = ++loadRequestIdRef.current;
-    loadingMoreModelsRef.current = false;
-    loadingMoreQuotesRef.current = false;
-    setLoadingMoreModels(false);
-    setLoadingMoreQuotes(false);
-    if (isManualRefresh) setRefreshing(true);
-    try {
-      const [
-        tiersRes,
-        modelsRes,
-        modelsCountRes,
-        productsRes,
-        testimonialsRes,
-        quotesRes,
-        quotesCountRes,
-        newQuotesCountRes,
-      ] = await Promise.all([
-        supabase.from('cake_tiers').select('*').order('sort_order', { ascending: true }).order('id', { ascending: true }),
-        supabase
-          .from('cake_models')
-          .select('*')
-          .order('is_featured', { ascending: false })
-          .order('sort_order', { ascending: true })
-          .order('id', { ascending: true })
-          .range(0, MODELS_PAGE_SIZE - 1),
-        supabase.from('cake_models').select('id', { count: 'exact', head: true }),
-        supabase
-          .from('products')
-          .select('*')
-          .order('category', { ascending: true })
-          .order('sort_order', { ascending: true })
-          .order('id', { ascending: true }),
-        supabase
-          .from('testimonials')
-          .select('*')
-          .order('sort_order', { ascending: true })
-          .order('id', { ascending: true }),
-        supabase
-          .from('quote_requests')
-          .select('*')
-          .order('created_at', { ascending: false })
-          .order('id', { ascending: false })
-          .range(0, QUOTES_PAGE_SIZE - 1),
-        supabase.from('quote_requests').select('id', { count: 'exact', head: true }),
-        supabase.from('quote_requests').select('id', { count: 'exact', head: true }).eq('status', 'new'),
-      ]);
-
-      if (requestId !== loadRequestIdRef.current) return;
-
-      if (tiersRes.error) throw tiersRes.error;
-      if (modelsRes.error) throw modelsRes.error;
-      if (modelsCountRes.error) throw modelsCountRes.error;
-      if (productsRes.error) throw productsRes.error;
-      if (testimonialsRes.error) throw testimonialsRes.error;
-      if (quotesRes.error) throw quotesRes.error;
-      if (quotesCountRes.error) throw quotesCountRes.error;
-      if (newQuotesCountRes.error) throw newQuotesCountRes.error;
-
-      const loadedTiers = (tiersRes.data || []) as CakeTierRow[];
-      const tierCountEntries = await Promise.all(
-        loadedTiers.map(async (tier) => {
-          const res = await supabase
-            .from('cake_models')
-            .select('id', { count: 'exact', head: true })
-            .eq('tier_id', tier.id);
-          if (res.error) throw res.error;
-          return [tier.id, res.count ?? 0] as const;
-        })
-      );
-
-      if (requestId !== loadRequestIdRef.current) return;
-
-      const loadedModels = (modelsRes.data || []) as CakeModelRow[];
-      const totalModels = modelsCountRes.count ?? loadedModels.length;
-      const loadedQuotes = (quotesRes.data || []) as QuoteRequestRow[];
-      const totalQuotes = quotesCountRes.count ?? loadedQuotes.length;
-      const nextTierCounts: Record<number, number> = {};
-      for (const [tierId, count] of tierCountEntries) {
-        nextTierCounts[tierId] = count;
+  const refreshTierModelCounts = useCallback(async (targetTiers: CakeTierRow[], modelsReqId: number) => {
+    if (targetTiers.length === 0) {
+      if (modelsReqId === datasetRequestIdsRef.current.models) {
+        setModelCountsByTier({});
       }
-
-      modelsOffsetRef.current = loadedModels.length;
-      quotesOffsetRef.current = loadedQuotes.length;
-
-      setTiers(loadedTiers);
-      setModels(loadedModels);
-      setModelsTotalCount(totalModels);
-      setModelCountsByTier(nextTierCounts);
-      setModelsHasMore(loadedModels.length === MODELS_PAGE_SIZE && loadedModels.length < totalModels);
-      setProducts((productsRes.data || []) as ProductRow[]);
-      setTestimonials((testimonialsRes.data || []) as TestimonialRow[]);
-      setQuotes(loadedQuotes);
-      setQuotesTotalCount(totalQuotes);
-      setNewQuotesCount(newQuotesCountRes.count ?? 0);
-      setQuotesHasMore(loadedQuotes.length === QUOTES_PAGE_SIZE && loadedQuotes.length < totalQuotes);
-    } catch (err) {
-      if (requestId === loadRequestIdRef.current) {
-        notify('error', err instanceof Error ? err.message : t('admin.loadError'));
-      }
-    } finally {
-      if (requestId === loadRequestIdRef.current) {
-        setLoading(false);
-        setRefreshing(false);
-      }
+      return;
     }
-  }, [notify, t]);
+
+    const settled = await Promise.allSettled(
+      targetTiers.map(async (tier) => {
+        const res = await supabase
+          .from('cake_models')
+          .select('id', { count: 'exact', head: true })
+          .eq('tier_id', tier.id);
+        if (res.error) throw res.error;
+        return [tier.id, res.count ?? 0] as const;
+      })
+    );
+
+    if (modelsReqId !== datasetRequestIdsRef.current.models) return;
+
+    setModelCountsByTier((prev) => {
+      const next: Record<number, number> = {};
+      for (const tier of targetTiers) {
+        if (prev[tier.id] !== undefined) next[tier.id] = prev[tier.id];
+      }
+      for (const result of settled) {
+        if (result.status === 'fulfilled') {
+          const [tierId, count] = result.value;
+          next[tierId] = count;
+        }
+      }
+      return next;
+    });
+  }, []);
+
+  const loadDataset = useCallback(
+    async (dataset: DatasetKey): Promise<boolean> => {
+      const requestId = ++datasetRequestIdsRef.current[dataset];
+      const setDatasetError = (message: string | null) => {
+        setDatasetErrors((prev) => {
+          if (message === null) {
+            if (!(dataset in prev)) return prev;
+            const next = { ...prev };
+            delete next[dataset];
+            return next;
+          }
+          return { ...prev, [dataset]: message };
+        });
+      };
+
+      try {
+        if (dataset === 'tiers') {
+          const tiersRes = await supabase
+            .from('cake_tiers')
+            .select('*')
+            .order('sort_order', { ascending: true })
+            .order('id', { ascending: true });
+
+          if (requestId !== datasetRequestIdsRef.current.tiers) return true;
+          if (tiersRes.error) throw tiersRes.error;
+
+          const loadedTiers = (tiersRes.data || []) as CakeTierRow[];
+          tiersRef.current = loadedTiers;
+          setTiers(loadedTiers);
+          setDatasetError(null);
+          await refreshTierModelCounts(loadedTiers, datasetRequestIdsRef.current.models);
+          return true;
+        }
+
+        if (dataset === 'models') {
+          loadingMoreModelsRef.current = false;
+          setLoadingMoreModels(false);
+          const [modelsRes, modelsCountRes] = await Promise.all([
+            supabase
+              .from('cake_models')
+              .select('*')
+              .order('is_featured', { ascending: false })
+              .order('sort_order', { ascending: true })
+              .order('id', { ascending: true })
+              .range(0, MODELS_PAGE_SIZE - 1),
+            supabase.from('cake_models').select('id', { count: 'exact', head: true }),
+          ]);
+
+          if (requestId !== datasetRequestIdsRef.current.models) return true;
+          if (modelsRes.error) throw modelsRes.error;
+          if (modelsCountRes.error) throw modelsCountRes.error;
+
+          const loadedModels = (modelsRes.data || []) as CakeModelRow[];
+          const totalModels = modelsCountRes.count ?? loadedModels.length;
+          modelsOffsetRef.current = loadedModels.length;
+          setModels(loadedModels);
+          setModelsTotalCount(totalModels);
+          setModelsHasMore(loadedModels.length === MODELS_PAGE_SIZE && loadedModels.length < totalModels);
+          setDatasetError(null);
+          if (tiersRef.current.length > 0) {
+            await refreshTierModelCounts(tiersRef.current, requestId);
+          }
+          return true;
+        }
+
+        if (dataset === 'products') {
+          const productsRes = await supabase
+            .from('products')
+            .select('*')
+            .order('category', { ascending: true })
+            .order('sort_order', { ascending: true })
+            .order('id', { ascending: true });
+
+          if (requestId !== datasetRequestIdsRef.current.products) return true;
+          if (productsRes.error) throw productsRes.error;
+
+          setProducts((productsRes.data || []) as ProductRow[]);
+          setDatasetError(null);
+          return true;
+        }
+
+        if (dataset === 'testimonials') {
+          const testimonialsRes = await supabase
+            .from('testimonials')
+            .select('*')
+            .order('sort_order', { ascending: true })
+            .order('id', { ascending: true });
+
+          if (requestId !== datasetRequestIdsRef.current.testimonials) return true;
+          if (testimonialsRes.error) throw testimonialsRes.error;
+
+          setTestimonials((testimonialsRes.data || []) as TestimonialRow[]);
+          setDatasetError(null);
+          return true;
+        }
+
+        // dataset === 'quotes'
+        loadingMoreQuotesRef.current = false;
+        setLoadingMoreQuotes(false);
+        const [quotesRes, quotesCountRes, newQuotesCountRes] = await Promise.all([
+          supabase
+            .from('quote_requests')
+            .select('*')
+            .order('created_at', { ascending: false })
+            .order('id', { ascending: false })
+            .range(0, QUOTES_PAGE_SIZE - 1),
+          supabase.from('quote_requests').select('id', { count: 'exact', head: true }),
+          supabase.from('quote_requests').select('id', { count: 'exact', head: true }).eq('status', 'new'),
+        ]);
+
+        if (requestId !== datasetRequestIdsRef.current.quotes) return true;
+        if (quotesRes.error) throw quotesRes.error;
+        if (quotesCountRes.error) throw quotesCountRes.error;
+        if (newQuotesCountRes.error) throw newQuotesCountRes.error;
+
+        const loadedQuotes = (quotesRes.data || []) as QuoteRequestRow[];
+        const totalQuotes = quotesCountRes.count ?? loadedQuotes.length;
+        quotesOffsetRef.current = loadedQuotes.length;
+        setQuotes(loadedQuotes);
+        setQuotesTotalCount(totalQuotes);
+        setNewQuotesCount(newQuotesCountRes.count ?? 0);
+        setQuotesHasMore(loadedQuotes.length === QUOTES_PAGE_SIZE && loadedQuotes.length < totalQuotes);
+        setDatasetError(null);
+        return true;
+      } catch (err) {
+        if (requestId === datasetRequestIdsRef.current[dataset]) {
+          const message = err instanceof Error ? err.message : t('admin.loadError');
+          setDatasetError(message);
+        }
+        return false;
+      }
+    },
+    [refreshTierModelCounts, t]
+  );
+
+  const retryDataset = useCallback(
+    async (dataset: DatasetKey) => {
+      setRetryingDatasets((prev) => ({ ...prev, [dataset]: true }));
+      try {
+        await loadDataset(dataset);
+      } finally {
+        setRetryingDatasets((prev) => ({ ...prev, [dataset]: false }));
+      }
+    },
+    [loadDataset]
+  );
+
+  const loadAll = useCallback(
+    async (isManualRefresh = false) => {
+      const requestId = ++loadRequestIdRef.current;
+      if (isManualRefresh) setRefreshing(true);
+      try {
+        await Promise.all(DATASET_KEYS.map((key) => loadDataset(key)));
+      } finally {
+        if (requestId === loadRequestIdRef.current) {
+          setLoading(false);
+          setRefreshing(false);
+        }
+      }
+    },
+    [loadDataset]
+  );
 
   const loadMoreModels = useCallback(async () => {
     if (loadingMoreModelsRef.current || !modelsHasMore) return;
-    const requestId = loadRequestIdRef.current;
+    const requestId = datasetRequestIdsRef.current.models;
     loadingMoreModelsRef.current = true;
     setLoadingMoreModels(true);
     try {
@@ -227,7 +334,7 @@ export default function AdminDashboard({ adminEmail }: AdminDashboardProps) {
         .order('id', { ascending: true })
         .range(from, to);
 
-      if (requestId !== loadRequestIdRef.current) return;
+      if (requestId !== datasetRequestIdsRef.current.models) return;
       if (error) throw error;
 
       const nextRows = (data || []) as CakeModelRow[];
@@ -238,11 +345,11 @@ export default function AdminDashboard({ adminEmail }: AdminDashboardProps) {
       });
       setModelsHasMore(nextRows.length === MODELS_PAGE_SIZE && modelsOffsetRef.current < modelsTotalCount);
     } catch (err) {
-      if (requestId === loadRequestIdRef.current) {
+      if (requestId === datasetRequestIdsRef.current.models) {
         notify('error', err instanceof Error ? err.message : t('admin.loadError'));
       }
     } finally {
-      if (requestId === loadRequestIdRef.current) {
+      if (requestId === datasetRequestIdsRef.current.models) {
         loadingMoreModelsRef.current = false;
         setLoadingMoreModels(false);
       }
@@ -251,7 +358,7 @@ export default function AdminDashboard({ adminEmail }: AdminDashboardProps) {
 
   const loadMoreQuotes = useCallback(async () => {
     if (loadingMoreQuotesRef.current || !quotesHasMore) return;
-    const requestId = loadRequestIdRef.current;
+    const requestId = datasetRequestIdsRef.current.quotes;
     loadingMoreQuotesRef.current = true;
     setLoadingMoreQuotes(true);
     try {
@@ -264,7 +371,7 @@ export default function AdminDashboard({ adminEmail }: AdminDashboardProps) {
         .order('id', { ascending: false })
         .range(from, to);
 
-      if (requestId !== loadRequestIdRef.current) return;
+      if (requestId !== datasetRequestIdsRef.current.quotes) return;
       if (error) throw error;
 
       const nextRows = (data || []) as QuoteRequestRow[];
@@ -275,11 +382,11 @@ export default function AdminDashboard({ adminEmail }: AdminDashboardProps) {
       });
       setQuotesHasMore(nextRows.length === QUOTES_PAGE_SIZE && quotesOffsetRef.current < quotesTotalCount);
     } catch (err) {
-      if (requestId === loadRequestIdRef.current) {
+      if (requestId === datasetRequestIdsRef.current.quotes) {
         notify('error', err instanceof Error ? err.message : t('admin.loadError'));
       }
     } finally {
-      if (requestId === loadRequestIdRef.current) {
+      if (requestId === datasetRequestIdsRef.current.quotes) {
         loadingMoreQuotesRef.current = false;
         setLoadingMoreQuotes(false);
       }
@@ -450,6 +557,13 @@ export default function AdminDashboard({ adminEmail }: AdminDashboardProps) {
     </div>
   );
 
+  const visibleFailedDatasets = DATASET_KEYS.filter((key) => {
+    if (!datasetErrors[key]) return false;
+    if (activeTab === 'overview') return true;
+    if (activeTab === 'models' && key === 'tiers') return true;
+    return activeTab === key;
+  });
+
   return (
     <div className="min-h-screen bg-[#FAF7F2] text-[#2D241E] font-poppins flex">
       {/* Desktop Sidebar */}
@@ -541,6 +655,39 @@ export default function AdminDashboard({ adminEmail }: AdminDashboardProps) {
             </div>
           ) : (
             <>
+              {visibleFailedDatasets.length > 0 && (
+                <div role="alert" className="mb-6 space-y-2">
+                  {visibleFailedDatasets.map((key) => {
+                    const isRetrying = Boolean(retryingDatasets[key]);
+                    return (
+                      <div
+                        key={key}
+                        className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-2xl bg-rose-50 border border-rose-200 px-4 py-3 text-xs text-rose-800"
+                      >
+                        <div className="flex items-start gap-2.5 min-w-0">
+                          <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" aria-hidden="true" />
+                          <span className="break-words">
+                            {t('admin.datasetLoadError', {
+                              dataset: t(`admin.tabs.${key}`),
+                              error: datasetErrors[key],
+                            })}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={isRetrying}
+                          onClick={() => void retryDataset(key)}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-rose-200 hover:border-rose-400 disabled:opacity-60 text-rose-800 font-semibold shrink-0 self-start sm:self-auto cursor-pointer"
+                        >
+                          <RefreshCw className={`w-3.5 h-3.5 ${isRetrying ? 'animate-spin' : ''}`} aria-hidden="true" />
+                          <span>{t('admin.retry')}</span>
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
               {activeTab === 'overview' && (
                 <div className="space-y-8">
                   <div>

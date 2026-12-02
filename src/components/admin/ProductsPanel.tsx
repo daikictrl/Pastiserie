@@ -615,7 +615,7 @@ export function ProductsPanel({ products, onRefresh, onNotify }: ProductsPanelPr
                 label={t('admin.products.productImage')}
                 value={form.image_url}
                 folder="products"
-                onChange={(url) => setForm({ ...form, image_url: url })}
+                onChange={(url) => setForm((prev) => ({ ...prev, image_url: url }))}
                 required
               />
 

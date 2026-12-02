@@ -205,53 +205,47 @@ export function useStorefrontData() {
         modelsByTier.set(m.tier_id, list);
       }
 
-      if (dbTiers.length > 0) {
-        setTiers(
-          dbTiers.map((t) => ({
-            id: t.id,
-            slug: t.slug,
-            price: t.price,
-            priceFormatted: t.price_formatted,
-            titleFr: t.title_fr,
-            titleEn: t.title_en,
-            descriptionFr: t.description_fr,
-            descriptionEn: t.description_en,
-            models: modelsByTier.get(t.id) || [],
-          }))
-        );
-      }
+      setTiers(
+        dbTiers.map((t) => ({
+          id: t.id,
+          slug: t.slug,
+          price: t.price,
+          priceFormatted: t.price_formatted,
+          titleFr: t.title_fr,
+          titleEn: t.title_en,
+          descriptionFr: t.description_fr,
+          descriptionEn: t.description_en,
+          models: modelsByTier.get(t.id) || [],
+        }))
+      );
 
-      if (dbProducts.length > 0) {
-        const mappedProducts: StorefrontProduct[] = dbProducts.map((p) => ({
-          id: p.id,
-          slug: p.slug,
-          category: p.category,
-          titleFr: p.title_fr,
-          titleEn: p.title_en,
-          descriptionFr: p.description_fr,
-          descriptionEn: p.description_en,
-          priceFormatted: p.price_formatted,
-          badgeFr: p.badge_fr,
-          badgeEn: p.badge_en,
-          imageUrl: p.image_url,
-        }));
-        setSweetPastries(mappedProducts.filter((p) => p.category === 'sweet_pastry'));
-        setSavoryCatering(mappedProducts.filter((p) => p.category === 'savory_catering'));
-      }
+      const mappedProducts: StorefrontProduct[] = dbProducts.map((p) => ({
+        id: p.id,
+        slug: p.slug,
+        category: p.category,
+        titleFr: p.title_fr,
+        titleEn: p.title_en,
+        descriptionFr: p.description_fr,
+        descriptionEn: p.description_en,
+        priceFormatted: p.price_formatted,
+        badgeFr: p.badge_fr,
+        badgeEn: p.badge_en,
+        imageUrl: p.image_url,
+      }));
+      setSweetPastries(mappedProducts.filter((p) => p.category === 'sweet_pastry'));
+      setSavoryCatering(mappedProducts.filter((p) => p.category === 'savory_catering'));
 
-      if (dbTestimonials.length > 0) {
-        setTestimonials(
-          dbTestimonials.map((item) => ({
-            id: item.id,
-            name: item.name,
-            designation: item.designation,
-            quoteFr: item.quote_fr,
-            quoteEn: item.quote_en,
-            imageUrl: item.image_url,
-            rating: item.rating,
-          }))
-        );
-      }
+      setTestimonials(
+        dbTestimonials.map((item) => ({
+          id: item.id,
+          name: item.name,
+          designation: item.designation,
+          quoteFr: item.quote_fr,
+          quoteEn: item.quote_en,
+          imageUrl: item.image_url,
+          rating: item.rating,
+        }))
+      );
 
       setIsLive(true);
     } catch (err) {

@@ -383,7 +383,7 @@ export function TestimonialsPanel({
                 label={t('admin.testimonials.photo')}
                 value={form.image_url}
                 folder="testimonials"
-                onChange={(url) => setForm({ ...form, image_url: url })}
+                onChange={(url) => setForm((prev) => ({ ...prev, image_url: url }))}
               />
 
               <label className="inline-flex items-center gap-2 text-xs font-medium text-[#261E18] cursor-pointer">

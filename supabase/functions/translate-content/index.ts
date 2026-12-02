@@ -48,8 +48,29 @@ const EXCLUDED_MODEL_PATTERN =
 let cachedModels: string[] | null = null;
 let cachedModelsAt = 0;
 const MODEL_CACHE_TTL_MS = 10 * 60 * 1000;
+const TOTAL_GROQ_BUDGET_MS = 25_000;
+const DISCOVERY_TIMEOUT_MS = 4_000;
+const COMPLETION_TIMEOUT_MS = 10_000;
 
-async function getCandidateModels(groqApiKey: string, forceRefresh = false): Promise<string[]> {
+function createAttemptDeadline(
+  deadlineAt: number,
+  capMs: number
+): { controller: AbortController; clear: () => void } | null {
+  const remaining = deadlineAt - Date.now();
+  if (remaining <= 0) return null;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), Math.min(capMs, remaining));
+  return {
+    controller,
+    clear: () => clearTimeout(timer),
+  };
+}
+
+async function getCandidateModels(
+  groqApiKey: string,
+  deadlineAt: number,
+  forceRefresh = false
+): Promise<string[]> {
   const envPinned = Deno.env.get('GROQ_MODEL')?.trim();
   const now = Date.now();
 
@@ -59,38 +80,54 @@ async function getCandidateModels(groqApiKey: string, forceRefresh = false): Pro
       : cachedModels;
   }
 
-  try {
-    const res = await fetch('https://api.groq.com/openai/v1/models', {
-      headers: { Authorization: `Bearer ${groqApiKey}` },
-    });
+  const attempt = createAttemptDeadline(deadlineAt, DISCOVERY_TIMEOUT_MS);
+  if (attempt) {
+    try {
+      const res = await fetch('https://api.groq.com/openai/v1/models', {
+        headers: { Authorization: `Bearer ${groqApiKey}` },
+        signal: attempt.controller.signal,
+      });
 
-    if (res.ok) {
-      const json = (await res.json()) as { data?: GroqModelEntry[] };
-      const activeChatIds = (json.data || [])
-        .filter((m) => m && typeof m.id === 'string' && m.active !== false)
-        .map((m) => m.id)
-        .filter((id) => !EXCLUDED_MODEL_PATTERN.test(id));
+      if (res.ok) {
+        const json = (await res.json()) as { data?: GroqModelEntry[] };
+        const activeChatIds = (json.data || [])
+          .filter((m) => m && typeof m.id === 'string' && m.active !== false)
+          .map((m) => m.id)
+          .filter((id) => !EXCLUDED_MODEL_PATTERN.test(id));
 
-      if (activeChatIds.length > 0) {
-        const preferred = PREFERRED_MODELS.filter((id) => activeChatIds.includes(id));
-        const remaining = activeChatIds.filter((id) => !preferred.includes(id));
-        cachedModels = [...preferred, ...remaining];
-        cachedModelsAt = now;
-        console.log('Discovered available Groq models:', cachedModels.slice(0, 6).join(', '));
-        return envPinned
-          ? [envPinned, ...cachedModels.filter((m) => m !== envPinned)]
-          : cachedModels;
+        if (activeChatIds.length > 0) {
+          const preferred = PREFERRED_MODELS.filter((id) => activeChatIds.includes(id));
+          const remaining = activeChatIds.filter((id) => !preferred.includes(id));
+          cachedModels = [...preferred, ...remaining];
+          cachedModelsAt = now;
+          console.log('Discovered available Groq models:', cachedModels.slice(0, 6).join(', '));
+          return envPinned
+            ? [envPinned, ...cachedModels.filter((m) => m !== envPinned)]
+            : cachedModels;
+        }
+      } else {
+        let errText = '';
+        try {
+          errText = await res.text();
+        } catch {
+          errText = '';
+        }
+        console.warn('Could not list Groq models:', res.status, errText);
       }
-    } else {
-      console.warn('Could not list Groq models:', res.status, await res.text());
+    } catch (err) {
+      console.warn('Failed to fetch Groq models list:', err);
+    } finally {
+      attempt.clear();
     }
-  } catch (err) {
-    console.warn('Failed to fetch Groq models list:', err);
   }
 
   return envPinned
     ? [envPinned, ...PREFERRED_MODELS.filter((m) => m !== envPinned)]
     : PREFERRED_MODELS;
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
 function extractJsonObject(raw: string): Record<string, unknown> {
@@ -101,30 +138,52 @@ function extractJsonObject(raw: string): Record<string, unknown> {
     .replace(/```\s*$/i, '')
     .trim();
 
+  let parsed: unknown;
   try {
-    return JSON.parse(cleaned);
+    parsed = JSON.parse(cleaned);
   } catch {
     const start = cleaned.indexOf('{');
     const end = cleaned.lastIndexOf('}');
     if (start !== -1 && end !== -1 && end > start) {
-      return JSON.parse(cleaned.slice(start, end + 1));
+      parsed = JSON.parse(cleaned.slice(start, end + 1));
+    } else {
+      throw new Error('Could not parse JSON from AI response.');
     }
-    throw new Error('Could not parse JSON from AI response.');
   }
+
+  if (!isPlainObject(parsed)) {
+    throw new Error('AI response JSON was not an object.');
+  }
+  return parsed;
 }
 
-async function callGroqJson(params: {
+async function callGroqJson<T>(params: {
   groqApiKey: string;
   systemPrompt: string;
   userContent: string;
   temperature: number;
-}): Promise<{ parsed: Record<string, unknown>; modelUsed: string }> {
-  const candidates = await getCandidateModels(params.groqApiKey);
+  validate: (parsed: Record<string, unknown>) => T | null;
+}): Promise<{ result: T; modelUsed: string }> {
+  const deadlineAt = Date.now() + TOTAL_GROQ_BUDGET_MS;
+  const candidates = await getCandidateModels(params.groqApiKey, deadlineAt);
   let lastErrorMessage = 'AI provider request failed.';
   let lastStatus = 502;
 
   for (const model of candidates.slice(0, 6)) {
+    if (Date.now() >= deadlineAt) {
+      lastErrorMessage = 'AI provider request timed out.';
+      lastStatus = 504;
+      break;
+    }
+
     for (const useJsonMode of [true, false]) {
+      const attempt = createAttemptDeadline(deadlineAt, COMPLETION_TIMEOUT_MS);
+      if (!attempt) {
+        lastErrorMessage = 'AI provider request timed out.';
+        lastStatus = 504;
+        break;
+      }
+
       const body: Record<string, unknown> = {
         model,
         temperature: params.temperature,
@@ -138,82 +197,126 @@ async function callGroqJson(params: {
         body.response_format = { type: 'json_object' };
       }
 
-      const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${params.groqApiKey}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(body),
-      });
+      try {
+        let res: Response;
+        try {
+          res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${params.groqApiKey}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify(body),
+            signal: attempt.controller.signal,
+          });
+        } catch (fetchErr) {
+          console.warn(`Groq fetch failed (model=${model}, jsonMode=${useJsonMode}):`, fetchErr);
+          const timedOut = attempt.controller.signal.aborted;
+          lastStatus = timedOut ? 504 : 502;
+          lastErrorMessage = timedOut ? 'AI provider request timed out.' : 'AI provider network error.';
+          break;
+        }
 
-      if (res.ok) {
-        const data = await res.json();
-        const rawContent = data?.choices?.[0]?.message?.content;
-        if (typeof rawContent === 'string' && rawContent.trim()) {
+        if (res.ok) {
+          let data: { choices?: Array<{ message?: { content?: unknown } }> };
           try {
-            const parsed = extractJsonObject(rawContent);
-            console.log(`Groq succeeded with model=${model} jsonMode=${useJsonMode}`);
-            return { parsed, modelUsed: model };
-          } catch (parseErr) {
-            console.warn(`JSON parse failed for model=${model} jsonMode=${useJsonMode}:`, parseErr);
-            lastErrorMessage = 'AI returned invalid JSON format.';
+            data = (await res.json()) as { choices?: Array<{ message?: { content?: unknown } }> };
+          } catch (readErr) {
+            console.warn(
+              `Groq response body parse failed (model=${model}, jsonMode=${useJsonMode}):`,
+              readErr
+            );
+            lastStatus = 502;
+            lastErrorMessage = 'AI returned a malformed response body.';
             continue;
           }
+
+          const rawContent = data?.choices?.[0]?.message?.content;
+          if (typeof rawContent === 'string' && rawContent.trim()) {
+            try {
+              const parsed = extractJsonObject(rawContent);
+              const validated = params.validate(parsed);
+              if (validated !== null) {
+                console.log(`Groq succeeded with model=${model} jsonMode=${useJsonMode}`);
+                return { result: validated, modelUsed: model };
+              }
+              console.warn(
+                `Schema validation failed for model=${model} jsonMode=${useJsonMode}`
+              );
+              lastErrorMessage = 'AI response did not match the expected schema.';
+              continue;
+            } catch (parseErr) {
+              console.warn(`JSON parse failed for model=${model} jsonMode=${useJsonMode}:`, parseErr);
+              lastErrorMessage = 'AI returned invalid JSON format.';
+              continue;
+            }
+          }
+          lastErrorMessage = 'AI returned an empty response.';
+          continue;
         }
-        lastErrorMessage = 'AI returned an empty response.';
-        continue;
-      }
 
-      const errText = await res.text();
-      console.error(`Groq API error (model=${model}, jsonMode=${useJsonMode}):`, res.status, errText);
+        // Invalid API key — stop immediately, switching models won't help
+        if (res.status === 401) {
+          throw Object.assign(new Error('Invalid GROQ_API_KEY in Supabase Edge Function Secrets.'), {
+            status: 502,
+          });
+        }
 
-      let groqCode = '';
-      let groqMsg = '';
-      try {
-        const parsedErr = JSON.parse(errText);
-        groqCode = parsedErr?.error?.code || '';
-        groqMsg = parsedErr?.error?.message || '';
-      } catch {
-        groqMsg = errText.slice(0, 200);
-      }
+        let errText = '';
+        try {
+          errText = await res.text();
+        } catch (readErr) {
+          console.warn(
+            `Failed to read Groq error body (model=${model}, jsonMode=${useJsonMode}):`,
+            readErr
+          );
+        }
+        console.error(`Groq API error (model=${model}, jsonMode=${useJsonMode}):`, res.status, errText);
 
-      lastStatus = res.status;
-      lastErrorMessage = groqMsg || `Groq API error (${res.status})`;
+        let groqCode = '';
+        let groqMsg = '';
+        try {
+          const parsedErr = JSON.parse(errText);
+          groqCode = parsedErr?.error?.code || '';
+          groqMsg = parsedErr?.error?.message || '';
+        } catch {
+          groqMsg = errText.slice(0, 200);
+        }
 
-      // Invalid API key — stop immediately, switching models won't help
-      if (res.status === 401) {
-        throw Object.assign(new Error('Invalid GROQ_API_KEY in Supabase Edge Function Secrets.'), {
-          status: 502,
-        });
-      }
+        lastStatus = res.status;
+        lastErrorMessage = groqMsg || `Groq API error (${res.status})`;
 
-      // If json_object mode isn't supported by this model or failed JSON validation, retry same model without response_format
-      if (
-        useJsonMode &&
-        res.status === 400 &&
-        (groqCode === 'json_validate_failed' || /response_format|json/i.test(groqMsg))
-      ) {
-        continue;
-      }
+        // If json_object mode isn't supported by this model or failed JSON validation, retry same model without response_format
+        if (
+          useJsonMode &&
+          res.status === 400 &&
+          (groqCode === 'json_validate_failed' || /response_format|json/i.test(groqMsg))
+        ) {
+          continue;
+        }
 
-      // If model doesn't exist, is decommissioned, or rate-limited, move on to next candidate model
-      if (
-        res.status === 404 ||
-        res.status === 429 ||
-        groqCode === 'model_not_found' ||
-        groqCode === 'model_decommissioned'
-      ) {
-        cachedModels = null;
+        // If model doesn't exist, is decommissioned, or rate-limited, move on to next candidate model
+        if (
+          res.status === 404 ||
+          res.status === 429 ||
+          groqCode === 'model_not_found' ||
+          groqCode === 'model_decommissioned'
+        ) {
+          cachedModels = null;
+          break;
+        }
+
+        // Other 400/5xx: try next candidate model
         break;
+      } finally {
+        attempt.clear();
       }
-
-      // Other 400/5xx: try next candidate model
-      break;
     }
   }
 
-  throw Object.assign(new Error(lastErrorMessage), { status: lastStatus === 429 ? 429 : 502 });
+  throw Object.assign(new Error(lastErrorMessage), {
+    status: lastStatus === 429 ? 429 : lastStatus === 504 ? 504 : 502,
+  });
 }
 
 function buildTranslateSystemPrompt(
@@ -489,7 +592,7 @@ Deno.serve(async (req: Request) => {
         });
       }
 
-      const { parsed, modelUsed } = await callGroqJson({
+      const { result, modelUsed } = await callGroqJson({
         groqApiKey,
         systemPrompt: buildGenerateDescriptionSystemPrompt(entityType, sourceLang, context),
         userContent: JSON.stringify({
@@ -499,17 +602,13 @@ Deno.serve(async (req: Request) => {
           current_draft: cleanString(fields?.description) || null,
         }),
         temperature: 0.65,
+        validate: (parsed) => {
+          const description = stripOuterQuotes(cleanString(parsed.description));
+          return description ? { description } : null;
+        },
       });
 
-      const description = stripOuterQuotes(cleanString(parsed?.description));
-      if (!description) {
-        return new Response(JSON.stringify({ error: 'Empty AI description response' }), {
-          status: 502,
-          headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-        });
-      }
-
-      return new Response(JSON.stringify({ description, model: modelUsed }), {
+      return new Response(JSON.stringify({ description: result.description, model: modelUsed }), {
         status: 200,
         headers: { ...corsHeaders, 'Content-Type': 'application/json' },
       });
@@ -529,7 +628,7 @@ Deno.serve(async (req: Request) => {
               description: cleanString(fields?.description),
             };
 
-    const { parsed, modelUsed } = await callGroqJson({
+    const { result, modelUsed } = await callGroqJson<Record<string, unknown>>({
       groqApiKey,
       systemPrompt: buildTranslateSystemPrompt(entityType, context),
       userContent: JSON.stringify({
@@ -537,61 +636,81 @@ Deno.serve(async (req: Request) => {
         input: sanitizedInput,
       }),
       temperature: 0.2,
+      validate: (parsed) => {
+        if (!isPlainObject(parsed.fr) || !isPlainObject(parsed.en)) {
+          return null;
+        }
+        const frObj = parsed.fr;
+        const enObj = parsed.en;
+
+        if (entityType === 'cake_tier') {
+          const inputTitle = cleanString(fields?.title);
+          const inputDesc = cleanString(fields?.description);
+          const frTitle = cleanString(frObj.title);
+          const enTitle = cleanString(enObj.title);
+          const frDesc = cleanString(frObj.description);
+          const enDesc = cleanString(enObj.description);
+
+          if (inputTitle && (!frTitle || !enTitle)) return null;
+          if (inputDesc && (!frDesc || !enDesc)) return null;
+
+          return {
+            fr: {
+              title: inputTitle ? frTitle : '',
+              description: inputDesc ? frDesc : '',
+            },
+            en: {
+              title: inputTitle ? enTitle : '',
+              description: inputDesc ? enDesc : '',
+            },
+          };
+        }
+
+        if (entityType === 'product') {
+          const inputTitle = cleanString(fields?.title);
+          const inputDesc = cleanString(fields?.description);
+          const inputBadge = cleanString(fields?.badge);
+          const frTitle = cleanString(frObj.title);
+          const enTitle = cleanString(enObj.title);
+          const frDesc = cleanString(frObj.description);
+          const enDesc = cleanString(enObj.description);
+          const frBadge = cleanString(frObj.badge);
+          const enBadge = cleanString(enObj.badge);
+
+          if (inputTitle && (!frTitle || !enTitle)) return null;
+          if (inputDesc && (!frDesc || !enDesc)) return null;
+          if (inputBadge && (!frBadge || !enBadge)) return null;
+
+          return {
+            fr: {
+              title: inputTitle ? frTitle : '',
+              description: inputDesc ? frDesc : '',
+              badge: inputBadge ? frBadge : null,
+            },
+            en: {
+              title: inputTitle ? enTitle : '',
+              description: inputDesc ? enDesc : '',
+              badge: inputBadge ? enBadge : null,
+            },
+          };
+        }
+
+        const inputQuote = stripOuterQuotes(cleanString(fields?.quote));
+        const frQuote = stripOuterQuotes(cleanString(frObj.quote));
+        const enQuote = stripOuterQuotes(cleanString(enObj.quote));
+
+        if (inputQuote && (!frQuote || !enQuote)) return null;
+
+        return {
+          fr: { quote: inputQuote ? frQuote : '' },
+          en: { quote: inputQuote ? enQuote : '' },
+        };
+      },
     });
 
-    const frObj = (parsed?.fr as Record<string, unknown> | undefined) ?? {};
-    const enObj = (parsed?.en as Record<string, unknown> | undefined) ?? {};
-
-    if (entityType === 'cake_tier') {
-      const fallbackTitle = cleanString(fields?.title);
-      const fallbackDesc = cleanString(fields?.description);
-      return new Response(
-        JSON.stringify({
-          fr: {
-            title: cleanString(frObj.title, fallbackTitle),
-            description: fallbackDesc ? cleanString(frObj.description, fallbackDesc) : '',
-          },
-          en: {
-            title: cleanString(enObj.title, fallbackTitle),
-            description: fallbackDesc ? cleanString(enObj.description, fallbackDesc) : '',
-          },
-          model: modelUsed,
-        }),
-        { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
-      );
-    }
-
-    if (entityType === 'product') {
-      const fallbackTitle = cleanString(fields?.title);
-      const fallbackDesc = cleanString(fields?.description);
-      const fallbackBadge = cleanString(fields?.badge);
-      return new Response(
-        JSON.stringify({
-          fr: {
-            title: cleanString(frObj.title, fallbackTitle),
-            description: fallbackDesc ? cleanString(frObj.description, fallbackDesc) : '',
-            badge: fallbackBadge ? cleanString(frObj.badge, fallbackBadge) || null : null,
-          },
-          en: {
-            title: cleanString(enObj.title, fallbackTitle),
-            description: fallbackDesc ? cleanString(enObj.description, fallbackDesc) : '',
-            badge: fallbackBadge ? cleanString(enObj.badge, fallbackBadge) || null : null,
-          },
-          model: modelUsed,
-        }),
-        { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
-      );
-    }
-
-    const fallbackQuote = stripOuterQuotes(cleanString(fields?.quote));
     return new Response(
       JSON.stringify({
-        fr: {
-          quote: stripOuterQuotes(cleanString(frObj.quote, fallbackQuote)),
-        },
-        en: {
-          quote: stripOuterQuotes(cleanString(enObj.quote, fallbackQuote)),
-        },
+        ...result,
         model: modelUsed,
       }),
       { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }

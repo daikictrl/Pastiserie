@@ -73,6 +73,12 @@ export function QuoteRequestsPanel({
         .update({ admin_notes: value })
         .eq('id', quote.id);
       if (error) throw error;
+      setNotesDraft((prev) => {
+        if (prev[quote.id] !== value) return prev;
+        const next = { ...prev };
+        delete next[quote.id];
+        return next;
+      });
       onNotify('success', t('admin.quotes.toastNotesSaved'));
       await onRefresh();
     } catch (err) {

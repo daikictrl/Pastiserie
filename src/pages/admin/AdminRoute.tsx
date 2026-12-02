@@ -16,6 +16,7 @@ export default function AdminRoute() {
   const [isAdmin, setIsAdmin] = useState<boolean>(false);
   const [checkingRole, setCheckingRole] = useState(false);
   const verifyRequestIdRef = useRef(0);
+  const verifiedAdminUserIdRef = useRef<string | null>(null);
 
   const toggleLanguage = () => {
     void i18n.changeLanguage(isFr ? 'en' : 'fr');
@@ -25,26 +26,38 @@ export default function AdminRoute() {
     const requestId = ++verifyRequestIdRef.current;
 
     if (!activeSession?.user) {
+      verifiedAdminUserIdRef.current = null;
       setIsAdmin(false);
       setCheckingRole(false);
       return;
     }
 
-    setCheckingRole(true);
+    const userId = activeSession.user.id;
+    const isSameVerifiedAdmin = verifiedAdminUserIdRef.current === userId;
+
+    if (!isSameVerifiedAdmin) {
+      verifiedAdminUserIdRef.current = null;
+      setIsAdmin(false);
+      setCheckingRole(true);
+    }
+
     try {
       const { data, error } = await supabase
         .from('admin_users')
         .select('user_id')
-        .eq('user_id', activeSession.user.id)
+        .eq('user_id', userId)
         .maybeSingle();
 
       if (requestId !== verifyRequestIdRef.current) return;
 
       if (error) {
         console.error('Failed to verify admin membership:', error);
+        verifiedAdminUserIdRef.current = null;
         setIsAdmin(false);
       } else {
-        setIsAdmin(Boolean(data));
+        const confirmed = Boolean(data);
+        verifiedAdminUserIdRef.current = confirmed ? userId : null;
+        setIsAdmin(confirmed);
       }
     } finally {
       if (requestId === verifyRequestIdRef.current) {

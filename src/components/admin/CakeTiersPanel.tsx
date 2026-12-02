@@ -1,20 +1,92 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Plus, Pencil, Trash2, Check, Loader2, Sparkles, ChevronDown } from 'lucide-react';
+import {
+  Plus,
+  Pencil,
+  Trash2,
+  Check,
+  Loader2,
+  Sparkles,
+  ChevronDown,
+  AlertCircle,
+} from 'lucide-react';
 import { supabase } from '../../lib/supabase';
 import { translateCakeTier, generateDescription } from '../../lib/translate';
 import type { CakeTierRow } from '../../lib/database.types';
 import { AdminDialog } from './AdminDialog';
 
+function getErrorCode(err: unknown): string | undefined {
+  if (typeof err === 'object' && err !== null && 'code' in err) {
+    const code = (err as { code?: unknown }).code;
+    return typeof code === 'string' ? code : undefined;
+  }
+  return undefined;
+}
+
+function getErrorMessage(err: unknown, fallback: string): string {
+  if (err instanceof Error && err.message) return err.message;
+  if (typeof err === 'object' && err !== null && 'message' in err) {
+    const msg = (err as { message?: unknown }).message;
+    if (typeof msg === 'string' && msg.trim()) return msg;
+  }
+  return fallback;
+}
+
+function slugifyTier(text: string): string {
+  return text
+    .replace(/\s*\([^)]*fcfa[^)]*\)\s*/gi, ' ')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 32)
+    .replace(/-+$/g, '');
+}
+
+async function buildUniqueTierSlug(baseText: string, price: number): Promise<string> {
+  const priceFallback =
+    price >= 1000 ? `${Math.round(price / 1000)}k` : `tier-${price || Date.now()}`;
+  const rawBase = slugifyTier(baseText) || priceFallback;
+  const base = rawBase === 'all' ? 'tier-all' : rawBase;
+  const sqlEscapedBase = base
+    .replace(/\\/g, '\\\\')
+    .replace(/%/g, '\\%')
+    .replace(/_/g, '\\_');
+  const postgrestEscapedBase = sqlEscapedBase
+    .replace(/\\/g, '\\\\')
+    .replace(/"/g, '\\"');
+
+  const { data, error } = await supabase
+    .from('cake_tiers')
+    .select('slug')
+    .or(`slug.ilike."${postgrestEscapedBase}",slug.ilike."${postgrestEscapedBase}-%"`);
+
+  if (error) throw error;
+
+  const existing = new Set(
+    ((data || []) as Pick<CakeTierRow, 'slug'>[]).map((row) => row.slug.toLowerCase())
+  );
+  if (!existing.has(base)) return base;
+  let suffix = 2;
+  while (existing.has(`${base}-${suffix}`)) {
+    suffix += 1;
+  }
+  return `${base}-${suffix}`;
+}
+
 interface CakeTiersPanelProps {
   tiers: CakeTierRow[];
   modelCounts: Record<number, number>;
   onRefresh: () => Promise<void>;
-  onNotify: (type: 'success' | 'error', message: string) => void;
+  onNotify: (
+    type: 'success' | 'error',
+    message: string,
+    options?: { politeness?: 'polite' | 'assertive' }
+  ) => void;
 }
 
 interface TierFormState {
-  slug: string;
   price: string;
   price_formatted: string;
   title: string;
@@ -26,7 +98,6 @@ interface TierFormState {
 }
 
 const emptyForm: TierFormState = {
-  slug: '',
   price: '10000',
   price_formatted: '10 000 FCFA',
   title: '',
@@ -49,7 +120,8 @@ export function CakeTiersPanel({
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<CakeTierRow | null>(null);
   const [form, setForm] = useState<TierFormState>(emptyForm);
-  const [fieldErrors, setFieldErrors] = useState<{ slug?: string; title?: string }>({});
+  const [fieldErrors, setFieldErrors] = useState<{ price?: string; title?: string }>({});
+  const [submitError, setSubmitError] = useState<string | null>(null);
   const [showOtherLang, setShowOtherLang] = useState(false);
   const [otherLangEdited, setOtherLangEdited] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -72,6 +144,7 @@ export function CakeTiersPanel({
     editorSessionRef.current += 1;
     genRequestIdRef.current += 1;
     setGeneratingDesc(false);
+    setSubmitError(null);
     setModalOpen(false);
   };
 
@@ -82,6 +155,7 @@ export function CakeTiersPanel({
     setGeneratingDesc(false);
     setEditing(null);
     setFieldErrors({});
+    setSubmitError(null);
     setShowOtherLang(false);
     setOtherLangEdited(false);
     setForm({
@@ -98,10 +172,10 @@ export function CakeTiersPanel({
     setGeneratingDesc(false);
     setEditing(tier);
     setFieldErrors({});
+    setSubmitError(null);
     setShowOtherLang(false);
     setOtherLangEdited(false);
     setForm({
-      slug: tier.slug,
       price: String(tier.price),
       price_formatted: tier.price_formatted,
       title: isFr ? tier.title_fr : tier.title_en,
@@ -117,7 +191,7 @@ export function CakeTiersPanel({
   const handleGenerateDescription = async () => {
     const titleTrimmed = form.title.trim();
     if (!titleTrimmed) {
-      onNotify('error', t('admin.common.enterTitleFirst'));
+      onNotify('error', t('admin.common.enterTitleFirst'), { politeness: 'polite' });
       return;
     }
 
@@ -169,22 +243,24 @@ export function CakeTiersPanel({
 
   const handleSave = async (e: FormEvent) => {
     e.preventDefault();
-    const normalizedSlug = form.slug.trim().toLowerCase().replace(/[^a-z0-9-_]/g, '-');
     const titleTrimmed = form.title.trim();
+    const parsedPrice = Number(form.price);
 
-    const nextErrors: { slug?: string; title?: string } = {};
-    if (!normalizedSlug) {
-      nextErrors.slug = t('admin.tiers.slugRequired');
+    const nextErrors: { price?: string; title?: string } = {};
+    if (form.price.trim() === '' || !Number.isFinite(parsedPrice) || parsedPrice < 0) {
+      nextErrors.price = t('admin.tiers.priceInvalid');
     }
     if (!titleTrimmed) {
       nextErrors.title = t('admin.tiers.titleRequired');
     }
-    if (nextErrors.slug || nextErrors.title) {
+    if (nextErrors.price || nextErrors.title) {
       setFieldErrors(nextErrors);
+      setSubmitError(null);
       return;
     }
 
     setFieldErrors({});
+    setSubmitError(null);
     setSaving(true);
     try {
       const descTrimmed = form.description.trim();
@@ -223,9 +299,8 @@ export function CakeTiersPanel({
         description_en = editing.description_en;
       }
 
-      const payload = {
-        slug: normalizedSlug,
-        price: Number(form.price) || 0,
+      const basePayload = {
+        price: parsedPrice,
         price_formatted: form.price_formatted.trim(),
         title_fr: title_fr || titleTrimmed,
         title_en: title_en || titleTrimmed,
@@ -235,17 +310,37 @@ export function CakeTiersPanel({
         is_active: form.is_active,
       };
 
-      const { error } = editing
-        ? await supabase.from('cake_tiers').update(payload).eq('id', editing.id)
-        : await supabase.from('cake_tiers').insert(payload);
-
-      if (error) throw error;
+      if (editing) {
+        const { error } = await supabase
+          .from('cake_tiers')
+          .update({ ...basePayload, slug: editing.slug })
+          .eq('id', editing.id);
+        if (error) throw error;
+      } else {
+        const slugSource = title_fr || titleTrimmed;
+        let slug = await buildUniqueTierSlug(slugSource, parsedPrice);
+        let { error } = await supabase.from('cake_tiers').insert({ ...basePayload, slug });
+        if (error && getErrorCode(error) === '23505') {
+          // Concurrent create used the same candidate slug; recompute once from live DB
+          slug = await buildUniqueTierSlug(slugSource, parsedPrice);
+          const retryRes = await supabase.from('cake_tiers').insert({ ...basePayload, slug });
+          error = retryRes.error;
+        }
+        if (error) throw error;
+      }
 
       onNotify('success', editing ? t('admin.tiers.toastUpdated') : t('admin.tiers.toastCreated'));
       closeModal();
       await onRefresh();
     } catch (err) {
-      onNotify('error', err instanceof Error ? err.message : t('admin.tiers.toastSaveError'));
+      const message = getErrorMessage(err, t('admin.tiers.toastSaveError'));
+      setSubmitError(message);
+      onNotify('error', message);
+      try {
+        await onRefresh();
+      } catch {
+        // Keep the original save error notification
+      }
     } finally {
       setTranslating(false);
       setSaving(false);
@@ -275,7 +370,7 @@ export function CakeTiersPanel({
       setDeleteTarget(null);
       await onRefresh();
     } catch (err) {
-      onNotify('error', err instanceof Error ? err.message : t('admin.tiers.toastDeleteError'));
+      onNotify('error', getErrorMessage(err, t('admin.tiers.toastDeleteError')));
     } finally {
       setDeleting(false);
     }
@@ -398,33 +493,17 @@ export function CakeTiersPanel({
                 <span>{t('admin.common.aiAutoTranslateHint')}</span>
               </div>
 
-              <div className="grid sm:grid-cols-3 gap-4">
-                <div>
-                  <label className="block text-xs font-semibold text-[#4A3E34] uppercase mb-1">
-                    {t('admin.tiers.slug')} *
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={form.slug}
-                    onChange={(e) => {
-                      setForm({ ...form, slug: e.target.value });
-                      if (fieldErrors.slug) setFieldErrors((prev) => ({ ...prev, slug: undefined }));
-                    }}
-                    placeholder="30k"
-                    aria-invalid={Boolean(fieldErrors.slug)}
-                    className={`w-full rounded-xl px-3.5 py-2.5 text-sm border focus:outline-none ${
-                      fieldErrors.slug
-                        ? 'border-rose-500 focus:border-rose-500'
-                        : 'border-[#DDD0C2] focus:border-[#B38743]'
-                    }`}
-                  />
-                  {fieldErrors.slug && (
-                    <p role="alert" className="text-xs text-rose-600 mt-1">
-                      {fieldErrors.slug}
-                    </p>
-                  )}
+              {submitError && (
+                <div
+                  role="alert"
+                  className="rounded-2xl bg-rose-50 border border-rose-200 px-3.5 py-2.5 flex items-start gap-2.5 text-xs text-rose-800"
+                >
+                  <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" aria-hidden="true" />
+                  <span>{submitError}</span>
                 </div>
+              )}
+
+              <div className="grid sm:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-semibold text-[#4A3E34] uppercase mb-1">
                     {t('admin.tiers.priceFcfa')} *
@@ -434,9 +513,23 @@ export function CakeTiersPanel({
                     required
                     min={0}
                     value={form.price}
-                    onChange={(e) => setForm({ ...form, price: e.target.value })}
-                    className="w-full rounded-xl px-3.5 py-2.5 text-sm border border-[#DDD0C2] focus:outline-none focus:border-[#B38743]"
+                    onChange={(e) => {
+                      setForm({ ...form, price: e.target.value });
+                      if (fieldErrors.price) setFieldErrors((prev) => ({ ...prev, price: undefined }));
+                      if (submitError) setSubmitError(null);
+                    }}
+                    aria-invalid={Boolean(fieldErrors.price)}
+                    className={`w-full rounded-xl px-3.5 py-2.5 text-sm border focus:outline-none ${
+                      fieldErrors.price
+                        ? 'border-rose-500 focus:border-rose-500'
+                        : 'border-[#DDD0C2] focus:border-[#B38743]'
+                    }`}
                   />
+                  {fieldErrors.price && (
+                    <p role="alert" className="text-xs text-rose-600 mt-1">
+                      {fieldErrors.price}
+                    </p>
+                  )}
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-[#4A3E34] uppercase mb-1">
@@ -464,6 +557,7 @@ export function CakeTiersPanel({
                   onChange={(e) => {
                     setForm({ ...form, title: e.target.value });
                     if (fieldErrors.title) setFieldErrors((prev) => ({ ...prev, title: undefined }));
+                    if (submitError) setSubmitError(null);
                   }}
                   placeholder={isFr ? 'ex. Gamme Royale (30 000 FCFA)' : 'e.g. Royal Tier (30 000 FCFA)'}
                   aria-invalid={Boolean(fieldErrors.title)}
